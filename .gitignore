@@ -4,3 +4,4 @@ obj/
 roslyn-probe-result.txt
 /.serena/
 __pycache__/
+/unity/
