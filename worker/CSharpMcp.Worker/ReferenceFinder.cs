@@ -80,6 +80,8 @@ internal static class ReferenceFinder
             throw new RpcException(RpcException.InvalidParams, $"column {column} is out of range on line {line}");
         }
         var position = textLine.Start + column - 1;
+        // シンボルを探すのに、このファイルのプロジェクトとその依存のコンパイルが要る。Roslyn に任せると 1 つずつ順になる
+        await Precompiler.CompileAsync(solution, documents.Select(d => d.Project.Id), ct);
         // ドキュメントごとにシンボルを探し、見つかったものをすべて起点にする。#if で一部のターゲットにしかないシンボルも見つかり、
         // 階層をたどる API(FindOverridesAsync など)がほかのターゲットに広がらない分も補える
         var symbols = new List<ISymbol>();
@@ -95,6 +97,7 @@ internal static class ReferenceFinder
             throw new RpcException(RpcException.RequestFailed, $"no symbol at {path}:{line}:{column}");
         }
         var symbol = symbols[0];
+        await Precompiler.CompileAsync(solution, Precompiler.Dependents(solution, symbols, kind), ct);
 
         // 同じ位置は 1 件にまとめる（例: new Enemy() は型の参照でもコンストラクタの呼び出しでもある）。
         var results = new Dictionary<(string Path, int Line, int Column), string>();
