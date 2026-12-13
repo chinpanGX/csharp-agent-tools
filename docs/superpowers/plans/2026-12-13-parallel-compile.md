@@ -36,14 +36,14 @@
 
 - [ ] **Step 1: 計測用の Unity プロジェクトを作る**
 
-Run: `python bench/make_unity_project.py --unity "C:/Program Files/Unity/Hub/Editor/6000.6.10f1/Editor" --out D:/bench/unity`
+Run: `python bench/make_unity_project.py --unity "C:/Program Files/Unity/Hub/Editor/6000.6.10f1/Editor" --out target/bench/unity`
 Expected: csproj が 145 個前後できる
 
 - [ ] **Step 2: 使い捨てのコンソールで、次の 3 つを各 3 回測る(毎回プロセスを起動し直す)**
 
 1. `WorkspaceHost.Load` のあと、全プロジェクトを 1 つずつ(依存の順に)`GetCompilationAsync` した合計時間
 2. 同じく、依存の段ごとに `Parallel.ForEachAsync` で並列にした合計時間
-3. `bench/symbols.json` の先頭 12 個の参照検索を、(a) そのまま、(b) 段ごとの並列コンパイルを先にしてから、行った時間と結果の一致
+3. `target/bench/symbols.json` の先頭 12 個の参照検索を、(a) そのまま、(b) 段ごとの並列コンパイルを先にしてから、行った時間と結果の一致
 
 時間のほかに、プロセスの CPU 時間 ÷ 経過時間(何コア使ったか)と、最大のメモリ(`Process.PeakWorkingSet64`)を記録する。
 
@@ -142,4 +142,4 @@ csproj を再生成したあと、スクリプトを 1 つ足したあとの、�
 - [ ] **Step 5: push して PR を作る**
 
 PR 本文(日本語)に、Task 1 の計測、`bench/compare.py` の表、Step 3・4 の結果を載せる。遅くなった場面も載せる。
-`requesting-code-review` でレビューし、`CI OK` が緑になってから squash でマージする。計測用のプロジェクト(`D:/bench/unity`)は消す。
+`requesting-code-review` でレビューし、`CI OK` が緑になってから squash でマージする。計測用のプロジェクト(`target/bench/unity`)は消す。
