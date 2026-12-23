@@ -14,6 +14,8 @@ Unity と .NET のプロジェクトの C# コードを AI が速く・軽く検
 - `spikes/RoslynUnityProbe`: Roslyn で Unity の csproj を読む検証ツール(C#)
 - `tests/fixtures/UnityProbeProject`: 検証用の小さな Unity プロジェクト
 - `tests/fixtures/DotnetProbeProject`: 検証用の小さな .NET のプロジェクト(ソリューション、複数ターゲットなど)
+- `plugins/csharp-agent-tools`: 利用者に配る Claude Code のプラグイン(`setup` スキル)。一覧は `.claude-plugin/marketplace.json`。
+  インストールの手順やオプションを変えたら、`SKILL.md` も直す。確認は `claude plugin validate .` と `claude plugin validate plugins/csharp-agent-tools`
 - `.claude/hooks/guard-git.sh`: main への push などを止めるフック(テストは `tests/hooks/`)
 - `bench/`: Serena を基準線にしたベンチマーク(Python)。定義と実行のしかたは `docs/benchmark.md`
 

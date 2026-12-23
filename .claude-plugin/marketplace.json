@@ -1,0 +1,12 @@
+{
+  "name": "csharp-agent-tools",
+  "description": "Unity と .NET の C# コードを検索する MCP サーバー csharp-agent-tools",
+  "owner": { "name": "chinpanGX" },
+  "plugins": [
+    {
+      "name": "csharp-agent-tools",
+      "source": "./plugins/csharp-agent-tools",
+      "description": "MCP サーバー csharp-agent-tools をビルドして登録する setup スキル"
+    }
+  ]
+}

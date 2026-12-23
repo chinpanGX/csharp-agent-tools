@@ -1,0 +1,7 @@
+{
+  "name": "csharp-agent-tools",
+  "description": "MCP サーバー csharp-agent-tools をビルドして登録する setup スキル",
+  "author": { "name": "chinpanGX" },
+  "repository": "https://github.com/chinpanGX/csharp-agent-tools",
+  "license": "MIT"
+}
