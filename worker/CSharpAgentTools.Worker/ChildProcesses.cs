@@ -47,15 +47,31 @@ internal static class ChildProcesses
         }
         foreach (var pid in ChildPids(Environment.ProcessId))
         {
-            try
-            {
-                using var child = Process.GetProcessById(pid);
-                child.Kill(entireProcessTree: true);
-            }
-            catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException)
-            {
-                // もう終わっている(子孫の一部を止められないと AggregateException)
-            }
+            KillTree(pid);
+        }
+    }
+
+    /// <summary>
+    /// Process.Kill(entireProcessTree: true) は使わない。子を SIGSTOP で止めてから終わらせるためである。
+    /// 止まったプロセスがいるあいだにプロセスグループが孤立すると、カーネルがグループの全員に SIGHUP を送る。
+    /// グループにはワーカーを起動した側(MCP クライアントや CI のランナー)もいるので、巻き込んで落とす。
+    /// shortcut: 止めずに調べるので、調べた直後に作られた子は残りうる。残ると分かったら、専用のプロセスグループごと終わらせる
+    /// </summary>
+    static void KillTree(int pid)
+    {
+        var children = ChildPids(pid); // 親が終わると launchd の子になり、たどれなくなる
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            process.Kill();
+        }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            // もう終わっている
+        }
+        foreach (var child in children)
+        {
+            KillTree(child);
         }
     }
 
