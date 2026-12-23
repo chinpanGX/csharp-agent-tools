@@ -43,6 +43,37 @@ public class ExpressionInspectorTests : IDisposable
         }
         """;
 
+    const string CasesPath = "Assets/Cases.cs";
+
+    const string Cases = """
+        using System.Collections.Generic;
+        namespace Game.Deep { class A { } }
+        class Broken
+        {
+            void Body() { int bad = "text"; }
+        }
+        class Lost : MissingBase { }
+        class Cases
+        {
+            System.Func<int> make;
+            Gone gone;
+            List<Gone> many;
+            Lost lost;
+            void Take(int n) { }
+            void Run()
+            {
+                make();
+                Take("text");
+                var g = gone;
+                var m = many;
+                var l = lost;
+        #if NEVER_DEFINED
+                int hidden = 1;
+        #endif
+            }
+        }
+        """;
+
     readonly FakeUnityProject _p = new();
     readonly WorkspaceHost _host = new();
 
@@ -51,17 +82,64 @@ public class ExpressionInspectorTests : IDisposable
         _p.Write("Assets/Core/FastLinq.cs", Extensions);
         _p.Write(Path, Player);
         _p.Csproj("Game.Core", ["Assets/Core/FastLinq.cs"]);
-        _p.Csproj("Assembly-CSharp", [Path], projectReferences: ["Game.Core"]);
+        _p.Write(CasesPath, Cases);
+        _p.Csproj("Assembly-CSharp", [Path, CasesPath], projectReferences: ["Game.Core"]);
         _host.Load(_p.Root);
     }
 
     public void Dispose() => _p.Dispose();
 
-    async Task<ExpressionAnswer> At(string needle, int occurrence = 1, int skip = 0)
+    async Task<ExpressionAnswer> At(string needle, int occurrence = 1, int skip = 0, string path = Path)
     {
-        var (line, column) = _p.Locate(Path, needle, occurrence);
-        var r = await _host.InspectExpressionAsync(Path, line, column + skip, CancellationToken.None);
+        var (line, column) = _p.Locate(path, needle, occurrence);
+        var r = await _host.InspectExpressionAsync(path, line, column + skip, CancellationToken.None);
         return Assert.Single(r.Answers);
+    }
+
+    Task<ExpressionAnswer> InCases(string needle) => At(needle, path: CasesPath);
+
+    [Fact]
+    public async Task DelegateVariableGivesItsOwnTypeNotTheResultOfTheCall()
+    {
+        var make = await InCases("make();");
+        Assert.Equal(("System.Func<int>", "Field"), (make.Type, make.Symbol?.Kind));
+    }
+
+    [Fact]
+    public async Task ErrorIsTheOneOfThePosition()
+    {
+        // 本体の中のエラーは、宣言の名前のエラーではない
+        Assert.Null((await InCases("Broken")).Error);
+        Assert.Null((await InCases("Body")).Error);
+        // 引数が合わない呼び出しは、エラーの場所が引数にある
+        var take = await InCases("Take(\"text\")");
+        Assert.Null(take.Symbol);
+        Assert.Contains("CS1503", take.Error);
+    }
+
+    [Fact]
+    public async Task UnresolvedTypesAndBasesAreReported()
+    {
+        Assert.Contains("'Gone'", (await InCases("g = gone")).Error);
+        Assert.Contains("'Gone'", (await InCases("m = many")).Error);
+        Assert.Contains("'MissingBase'", (await InCases("l = lost")).Error);
+    }
+
+    [Fact]
+    public async Task InactiveBranchIsNamedAsTheReason()
+    {
+        var (line, column) = _p.Locate(CasesPath, "hidden");
+        var e = await Assert.ThrowsAsync<RpcException>(() => _host.InspectExpressionAsync(CasesPath, line, column, CancellationToken.None));
+        Assert.Contains("#if", e.Message);
+    }
+
+    [Fact]
+    public async Task ManyDefinitionsAreCutAndCounted()
+    {
+        _p.Write(CasesPath, string.Join('\n', Enumerable.Range(0, 15).Select(i => $"namespace Game.Deep {{ class A{i} {{ }} }}")));
+        _host.EnqueueFilesChanged([CasesPath]);
+        var symbol = (await InCases("Deep")).Symbol!;
+        Assert.Equal((10, 5), (symbol.Locations.Count, symbol.MoreLocations));
     }
 
     [Fact]

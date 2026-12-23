@@ -1,6 +1,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 
 namespace CSharpAgentTools.Worker;
 
@@ -10,16 +11,18 @@ public sealed record SourcePlace(string Path, int Line, int Column);
 /// <param name="Name">完全修飾名。メソッドは型引数と引数の型を含む。</param>
 /// <param name="ContainingType">宣言している型の完全修飾名。拡張メソッドなら、それを宣言した static クラス。</param>
 /// <param name="Locations">ソースの定義の場所。DLL のシンボルなら空。</param>
+/// <param name="MoreLocations">上限を超えたので <paramref name="Locations"/> に入れなかった数。</param>
 public sealed record ResolvedSymbol(
     string Name,
     string Kind,
     string? ContainingType,
     string? Assembly,
-    IReadOnlyList<SourcePlace> Locations);
+    IReadOnlyList<SourcePlace> Locations,
+    int MoreLocations = 0);
 
 /// <param name="Type">式の型。型がなければ null（名前空間、メソッドグループなど）。</param>
 /// <param name="BaseTypes">基底型。近いものから順。</param>
-/// <param name="Error">その位置のコンパイルエラー。なければ null。</param>
+/// <param name="Error">その位置のコンパイルエラーか、解決できない型の説明。なければ null。</param>
 /// <param name="Projects">この答えになったプロジェクト。すべてのプロジェクトで同じなら null。</param>
 public sealed record ExpressionAnswer(
     string Expression,
@@ -36,6 +39,7 @@ public sealed record ExpressionResult(IReadOnlyList<ExpressionAnswer> Answers, b
 internal static class ExpressionInspector
 {
     const int MaxExpressionChars = 120;
+    const int MaxLocations = 10;
 
     static readonly SymbolDisplayFormat s_type = SymbolDisplayFormat.CSharpErrorMessageFormat
         .WithGlobalNamespaceStyle(SymbolDisplayGlobalNamespaceStyle.Omitted)
@@ -85,6 +89,11 @@ internal static class ExpressionInspector
         }
         if (answers.Count == 0)
         {
+            var root0 = await documents[0].GetSyntaxRootAsync(ct);
+            if (root0?.FindTrivia(position).IsKind(SyntaxKind.DisabledTextTrivia) == true)
+            {
+                throw new RpcException(RpcException.RequestFailed, $"{path}:{line}:{column} is in an inactive #if branch");
+            }
             throw new RpcException(RpcException.RequestFailed, $"no expression or name at {path}:{line}:{column}");
         }
         var everywhere = answers.Count == 1 && answers[0].Projects.Count == documents.Count;
@@ -107,26 +116,23 @@ internal static class ExpressionInspector
     {
         var tree = await document.GetSyntaxRootAsync(ct);
         var model = await document.GetSemanticModelAsync(ct);
-        if (tree is null || model is null || Target(tree, position) is not { } node)
+        if (tree is null || model is null || Target(tree, position) is not { } target)
         {
             return null;
         }
+        var (node, name) = target;
+        var errorSpan = name;
         ISymbol? symbol;
         ITypeSymbol? type;
         if (node is ExpressionSyntax expression)
         {
-            // メソッドの名前は、呼び出しの全体の型にする
-            var typed = expression.Parent is MemberAccessExpressionSyntax access && access.Name == expression ? access : expression;
-            typed = typed.Parent switch
-            {
-                MemberBindingExpressionSyntax binding when binding.Name == typed => binding,
-                _ => typed,
-            };
-            if (typed.Parent is InvocationExpressionSyntax call && call.Expression == typed)
-            {
-                typed = call;
-            }
             symbol = model.GetSymbolInfo(expression, ct).Symbol;
+            // メソッドの名前は、呼び出しの全体の型にする。デリゲートの変数は、変数の型のまま
+            var typed = symbol is null or IMethodSymbol ? WithCall(expression) : expression;
+            if (symbol is null)
+            {
+                errorSpan = typed.Span; // 引数が合わない呼び出しでは、エラーの場所が引数になる
+            }
             type = model.GetTypeInfo(typed, ct).Type ?? symbol as ITypeSymbol;
         }
         else
@@ -144,12 +150,18 @@ internal static class ExpressionInspector
                 _ => null,
             };
         }
+        var diagnostic = model.GetDiagnostics(errorSpan, ct)
+            .Where(d => d.Severity == DiagnosticSeverity.Error && d.Location.SourceSpan.IntersectsWith(errorSpan))
+            .OrderByDescending(d => d.Location.SourceSpan.IntersectsWith(name))
+            .FirstOrDefault();
+        // 解決できない型は、宣言の側にだけエラーが出る。使う側でも知らせないと、基底型の一覧が欠けたことに気づけない
+        var error = diagnostic is null
+            ? Unresolved(type)
+            : $"{diagnostic.Id}: {diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture)}";
         if (type is IErrorTypeSymbol)
         {
             type = null;
         }
-        var error = model.GetDiagnostics(node.Span, ct)
-            .FirstOrDefault(d => d.Severity == DiagnosticSeverity.Error && d.Location.SourceSpan.IntersectsWith(node.Span));
         if (symbol is null && type is null && error is null)
         {
             return null;
@@ -165,12 +177,49 @@ internal static class ExpressionInspector
             type?.ToDisplayString(s_type),
             bases,
             symbol is null ? null : Describe(root, solution, symbol),
-            error is null ? null : $"{error.Id}: {error.GetMessage(System.Globalization.CultureInfo.InvariantCulture)}",
+            error,
             null);
     }
 
-    /// <summary>その位置の、いちばん内側の式か宣言。<c>?.</c> と <c>??</c> の上なら、左側の式。</summary>
-    static SyntaxNode? Target(SyntaxNode root, int position)
+    /// <summary>メソッドの名前なら、それを呼ぶ式の全体。呼んでいなければ、渡した式のまま。</summary>
+    static ExpressionSyntax WithCall(ExpressionSyntax name)
+    {
+        var callee = name.Parent switch
+        {
+            MemberAccessExpressionSyntax access when access.Name == name => access,
+            MemberBindingExpressionSyntax binding when binding.Name == name => binding,
+            _ => name,
+        };
+        return callee.Parent is InvocationExpressionSyntax call && call.Expression == callee ? call : callee;
+    }
+
+    /// <summary>型か基底型に、解決できない型があれば、その説明。</summary>
+    static string? Unresolved(ITypeSymbol? type)
+    {
+        for (var t = type; t is not null; t = t.BaseType)
+        {
+            if (FindUnresolved(t) is { } missing)
+            {
+                var what = ReferenceEquals(t, type) ? "type" : "base type";
+                return $"the {what} '{missing.ToDisplayString(s_type)}' could not be resolved";
+            }
+        }
+        return null;
+    }
+
+    static IErrorTypeSymbol? FindUnresolved(ITypeSymbol? type) => type switch
+    {
+        IErrorTypeSymbol e => e,
+        IArrayTypeSymbol a => FindUnresolved(a.ElementType),
+        INamedTypeSymbol n => n.TypeArguments.Select(FindUnresolved).FirstOrDefault(t => t is not null),
+        _ => null,
+    };
+
+    /// <summary>
+    /// その位置の、いちばん内側の式か宣言と、その名前の範囲。<c>?.</c> と <c>??</c> の上なら、左側の式。
+    /// 宣言の範囲は本体を含むので、名前の範囲を分けて返す。
+    /// </summary>
+    static (SyntaxNode Node, TextSpan Name)? Target(SyntaxNode root, int position)
     {
         var token = root.FindToken(position);
         if (!token.Span.Contains(position))
@@ -185,19 +234,20 @@ internal static class ExpressionInspector
         switch (token.Parent)
         {
             case ConditionalAccessExpressionSyntax c when token == c.OperatorToken:
-                return c.Expression;
+                return (c.Expression, c.Expression.Span);
             // `?.` の `.` は、右側の束縛に付く
             case MemberBindingExpressionSyntax m when token == m.OperatorToken:
-                return m.Ancestors().OfType<ConditionalAccessExpressionSyntax>().First(c => c.WhenNotNull.Span.Contains(m.Span)).Expression;
+                var left = m.Ancestors().OfType<ConditionalAccessExpressionSyntax>().First(c => c.WhenNotNull.Span.Contains(m.Span)).Expression;
+                return (left, left.Span);
             case BinaryExpressionSyntax b when token == b.OperatorToken && b.IsKind(SyntaxKind.CoalesceExpression):
-                return b.Left;
+                return (b.Left, b.Left.Span);
             case AssignmentExpressionSyntax a when token == a.OperatorToken && a.IsKind(SyntaxKind.CoalesceAssignmentExpression):
-                return a.Left;
+                return (a.Left, a.Left.Span);
             case ExpressionSyntax e:
-                return e;
+                return (e, e.Span);
             // 宣言の名前
             case { } d when token.IsKind(SyntaxKind.IdentifierToken) || token.IsKind(SyntaxKind.ThisKeyword):
-                return d;
+                return (d, token.Span);
             default:
                 return null;
         }
@@ -219,6 +269,7 @@ internal static class ExpressionInspector
             declared is INamedTypeSymbol t ? t.TypeKind.ToString() : declared.Kind.ToString(),
             declared.ContainingType?.ToDisplayString(s_type),
             declared.ContainingAssembly?.Name,
-            places);
+            [.. places.Take(MaxLocations)],
+            Math.Max(0, places.Count - MaxLocations));
     }
 }

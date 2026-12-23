@@ -124,6 +124,8 @@ struct TypeSymbol {
     containing_type: Option<String>,
     assembly: Option<String>,
     locations: Vec<Place>,
+    #[serde(default)]
+    more_locations: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -142,10 +144,8 @@ pub async fn get_type_info(ctx: Arc<Context>, q: TypeQuery) -> Result<String, St
         let source = std::fs::read(&file).map_err(|e| format!("cannot read {path}: {e}"))?;
         let byte = byte_of(&source, line, column)?;
         let display = c.guard.display(&file);
-        let mut params = json!({ "path": display, "line": line, "column": column });
-        if !c.workspace().is_unity {
-            params["byteOffset"] = byte.into();
-        }
+        // byteOffset があると、ワーカーは本文がディスクと同じかを確かめる(監視の通知は保存より遅れる)
+        let params = json!({ "path": display, "line": line, "column": column, "byteOffset": byte });
         Ok((display, params))
     })
     .await
@@ -188,6 +188,9 @@ pub async fn get_type_info(ctx: Arc<Context>, q: TypeQuery) -> Result<String, St
                 for p in &s.locations {
                     line("defined_at", &format!("{}:{}", p.path, p.line));
                 }
+                if s.more_locations > 0 {
+                    line("defined_at", &format!("(+{} more)", s.more_locations));
+                }
             }
             None => line("symbol", "-"),
         }
@@ -227,7 +230,7 @@ mod tests {
 
     #[tokio::test]
     async fn shows_the_type_and_where_the_symbol_is_defined() {
-        let (_d, mut ctx) = sample();
+        let (d, mut ctx) = sample();
         let (w, seen) = fake_worker(ready(), |_| answer()).await;
         ctx.worker = Some(w);
         let out = get_type_info(Arc::new(ctx), query()).await.unwrap();
@@ -237,9 +240,12 @@ mod tests {
         );
         let seen = seen.lock().unwrap();
         assert_eq!(seen[0]["method"], "inspectExpression");
+        // Unity でも送る。ワーカーは、これがあるときだけ本文が古くないかを確かめる
+        let source = std::fs::read(d.path().join("Assets/Player.cs")).unwrap();
+        let byte = byte_of(&source, 7, 14).unwrap();
         assert_eq!(
             seen[0]["params"],
-            json!({"path":"Assets/Player.cs","line":7,"column":14})
+            json!({"path":"Assets/Player.cs","line":7,"column":14,"byteOffset":byte})
         );
     }
 
