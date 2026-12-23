@@ -7,7 +7,8 @@ disable-model-invocation: true
 # csharp-agent-tools のセットアップ
 
 本体(Rust)とワーカー(C#)を同じコミットからビルドし、今のプロジェクトに登録する。更新のときも同じ手順を使う。
-コマンドは自分で実行する。利用者に頼むのは、下で「尋ねる」「頼む」と書いた所だけにする。
+コマンドは自分で実行する。
+利用者に頼むのは、下で「尋ねる」「頼む」と書いた所だけにする。
 
 置き場所は次に固定する。`<HOME>` はホームの絶対パスに置き換える(Windows では `C:/Users/you` の形)。
 
@@ -15,7 +16,7 @@ disable-model-invocation: true
 | :--- | :--- |
 | ソース | `<HOME>/.csharp-agent-tools/src` |
 | ワーカー | `<HOME>/.csharp-agent-tools/worker/csharp-agent-tools-worker`(Windows では末尾に `.exe`) |
-| 本体 | `cargo install` の既定(`<HOME>/.cargo/bin`) |
+| 本体 | `<HOME>/.cargo/bin/csharp-agent-tools`(Windows では末尾に `.exe`)。`cargo install` が別の場所を出力したら、その場所 |
 
 ## 1. 調べる
 
@@ -28,17 +29,19 @@ cd "<プロジェクト>" && claude mcp get csharp-agent-tools   # スコープ�
 cd "<プロジェクト>" && claude mcp get csharp-mcp           # 古い名前の登録
 ```
 
-- `Assets/` と `ProjectSettings/ProjectVersion.txt` があれば Unity、なければ .NET のプロジェクトとする。
-- `.sln` / `.slnx` / `.slnf` / `.csproj` も `Assets/` もなければ、対象のフォルダを尋ねる。
+- 対象のフォルダは、登録に `--root` があればその場所、なければプロジェクトのルートとする。
+- 対象に `Assets/` と `ProjectSettings/ProjectVersion.txt` があれば Unity、なければ .NET のプロジェクトとする。
+- 対象の下に `.sln` / `.slnx` / `.slnf` / `.csproj` も `Assets/` もなければ、対象のフォルダを尋ねる。
+- `claude mcp get` は引数を引用符なしで出す。空白を含むパスは、登録し直すときに引用符で囲む。
 
 ## 2. 尋ねる
 
 当てはまるものだけを、1 回にまとめて尋ねる。「全部任せる」と言われていても尋ねる。
 
-- **.NET のプロジェクトのとき**: このリポジトリを信頼するか。ワーカーは MSBuild の design-time build を行うので、リポジトリの MSBuild のコードが利用者の権限で動く。`local` スコープに `--worker` 付きで登録してあれば尋ねない。
-- **`user` スコープに、`--worker` も `CSHARP_AGENT_TOOLS_WORKER` もなしで登録してあるとき**: `--worker` を付けると、Claude Code で開くほかの .NET のリポジトリでもワーカーが動き、その MSBuild のコードも動く。`user` の登録に付けるか、`user` の登録は残して、このプロジェクトだけ `local` で登録するかを尋ねる(後者を勧める)。
+- **.NET のプロジェクトのとき**: このリポジトリを信頼するか。ワーカーは MSBuild の design-time build を行うので、リポジトリの MSBuild のコードが利用者の権限で動く。同じ対象を `local` スコープに `--worker` 付きで登録してあれば尋ねない。
+- **Unity で、今の登録に `--no-semantic` があるとき**: 外してワーカーを使ってよいか。
 - **Rust がない、または古いとき**: rustup で入れて(更新して)よいか。
-- **.NET 10 SDK がないとき**: https://dotnet.microsoft.com/download から入れてよいか。信頼しないリポジトリでは要らない。
+- **.NET 10 SDK がないとき**: https://dotnet.microsoft.com/download から入れてよいか。信頼しないリポジトリでは要らない。対象に `global.json` があれば、その版の SDK も要る。
 
 はっきり「信頼する」と答えたとき以外は、信頼しないものとして扱う。信頼しない、または SDK を入れないときは、ワーカーなしで進める。手順 3 の `dotnet publish` を飛ばし、手順 4 で `--worker <パス>` の代わりに `--no-semantic` を付ける。`--no-semantic` なら、リポジトリの MSBuild のコードは動かない。
 
@@ -64,27 +67,35 @@ cd "<HOME>/.csharp-agent-tools/src" && cargo install --locked --force --path cra
 cd "<HOME>/.csharp-agent-tools/src" && dotnet publish worker/CSharpAgentTools.Worker -c Release -o "<HOME>/.csharp-agent-tools/worker"
 ```
 
+Rust を入れた直後は、`cargo` が PATH にないことがある。そのときは `<HOME>/.cargo/bin/cargo` を使う。
 初回のビルドは数分かかることがある。Bash のタイムアウトを 600000 ms にする。失敗したら、登録を変えずにエラーを報告して止まる。
 
 ## 4. 登録する
 
-ビルドがすべて成功してから、対象のプロジェクトのルートに戻って行う。
+ビルドがすべて成功してから、プロジェクトのルートに戻って行う。
+
+**登録はいつも `local` スコープに行う。`user` と `project` の登録は変えない。** `user` を変えると、ほかのリポジトリでもワーカーが動いたり止まったりする。`project` の `.mcp.json` はチームで共有している。`local` は両方より優先される。
+
+今効いている登録の本体、ワーカー、引数がすでに目的どおりなら、登録し直さない。違うときは、次を実行する。
 
 ```sh
-claude mcp remove csharp-mcp -s <スコープ>           # 古い名前の登録があるときだけ
-claude mcp remove csharp-agent-tools -s <スコープ>   # 同じスコープに登録があるときだけ
+claude mcp remove csharp-mcp -s local           # 古い名前の登録が local にあるときだけ
+claude mcp remove csharp-agent-tools -s local   # 登録が local にあるときだけ
 # macOS
-claude mcp add csharp-agent-tools -s <スコープ> -- "<HOME>/.cargo/bin/csharp-agent-tools" --worker "<HOME>/.csharp-agent-tools/worker/csharp-agent-tools-worker" <引き継ぐ引数>
+claude mcp add csharp-agent-tools -s local -- "<HOME>/.cargo/bin/csharp-agent-tools" --worker "<HOME>/.csharp-agent-tools/worker/csharp-agent-tools-worker" <引き継ぐ引数>
 # Windows
-claude mcp add csharp-agent-tools -s <スコープ> -- "<HOME>/.cargo/bin/csharp-agent-tools.exe" --worker "<HOME>/.csharp-agent-tools/worker/csharp-agent-tools-worker.exe" <引き継ぐ引数>
+claude mcp add csharp-agent-tools -s local -- "<HOME>/.cargo/bin/csharp-agent-tools.exe" --worker "<HOME>/.csharp-agent-tools/worker/csharp-agent-tools-worker.exe" <引き継ぐ引数>
 ```
 
-- スコープは、手順 2 の答えに従う。尋ねていなければ、登録があれば同じもの、なければ `local` にする。`user` は、信頼していないリポジトリでもワーカーが動くので、こちらからは選ばない。
-- 今効いている `csharp-agent-tools` の登録(別のスコープでもよい)から、なければ `csharp-mcp` の登録から、`--root`、`--solution`、`--read-only`、`--allow-write` と環境変数は引き継ぐ。環境変数は `--` の前に `-e KEY=値` で付ける。`CSHARP_MCP_WORKER` と、前の `--worker`、`--no-semantic` は引き継がない。
+- 今効いている `csharp-agent-tools` の登録(別のスコープでもよい)から、`--root`、`--solution`、`--read-only`、`--allow-write` と環境変数を引き継ぐ。その登録がなければ `csharp-mcp` から引き継ぐ。環境変数は `--` の前に `-e KEY=値` で付ける。
+- `CSHARP_MCP_WORKER`、`CSHARP_AGENT_TOOLS_WORKER`、前の `--worker`、`--no-semantic` は引き継がない。
+- 対象のフォルダが Claude Code を起動したフォルダと違うときは、`--root "<対象の絶対パス>"` を付ける。
 - `add` が失敗したら、控えた内容で前の登録に戻してから報告する。
-- **スコープが `project` のとき**: `.mcp.json` はチームで共有するので、変える前に尋ねる。人によって違う絶対パスと `--worker` は書かず、コマンドは `csharp-agent-tools` にする。代わりに、環境変数 `CSHARP_AGENT_TOOLS_WORKER` にワーカーのパスを入れてよいか尋ねる。
+- `csharp-mcp` が `user` か `project` にあるときは、消さずに報告する。
 
 ## 5. 確かめる
+
+`Disabled for this project` と出たら、手順 3 で無効にしたためである。失敗ではない。利用者に `/mcp` で有効に戻すよう頼む。
 
 ```sh
 claude mcp get csharp-agent-tools   # Connected と、登録した引数が出る(ワーカーの動作は分からない)
@@ -98,7 +109,7 @@ claude mcp get csharp-agent-tools   # Connected と、登録した引数が出�
 最後に、次を報告する。
 
 1. 本体の版(`csharp-agent-tools --version`)と、ソースのコミット
-2. 登録のスコープと引数。`--no-semantic` にしたなら、`find_references` が近似になることと、その理由
+2. 登録の引数。残した `user` / `project` の登録。`--no-semantic` にしたなら、`find_references` が近似になることと、その理由
 3. Claude Code の再起動が要ること。`/mcp` で無効にしていたら、有効に戻すこと
 4. ワーカーを使うときだけ: 再起動のあとに `find_references` を 1 回呼び、`[STATUS:LOADING_FALLBACK]` が付かなければワーカーが動いていること。それまでは「ワーカーの動作は未検証」と書く
 

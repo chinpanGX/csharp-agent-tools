@@ -23,7 +23,7 @@ Unity と .NET のプロジェクトの C# コードを、AI コーディング�
 
 ## はじめかた
 
-Claude Code では、プラグインの `setup` スキルがビルドと登録を行います。対象のプロジェクトのフォルダで Claude Code を起動し、次を 1 行ずつ入力します。
+Claude Code では、プラグインの `setup` スキルがビルドと登録を行います。対象のプロジェクトのフォルダで Claude Code を起動します。そのあと、次を 1 行ずつ入力します。
 
 ```text
 /plugin marketplace add chinpanGX/csharp-agent-tools
@@ -31,7 +31,14 @@ Claude Code では、プラグインの `setup` スキルがビルドと登録�
 /csharp-agent-tools:setup
 ```
 
-更新するときは、`/csharp-agent-tools:setup` をもう一度実行します。
+更新するときは、先にターミナルでプラグインを更新します。
+
+```sh
+claude plugin marketplace update csharp-agent-tools
+claude plugin update csharp-agent-tools@csharp-agent-tools
+```
+
+そのあと Claude Code を起動し直し、`/csharp-agent-tools:setup` をもう一度実行します。
 
 手で入れるときは、次のとおりです。
 
