@@ -30,11 +30,11 @@
 
 ### Claude Code にツールが出てこない
 
-- `claude mcp list` で `csharp-mcp` が `Connected` になっているか確かめてください
-- `csharp-mcp --version` がターミナルで動くか確かめてください。動かなければ、`~/.cargo/bin`（Windows では `%USERPROFILE%\.cargo\bin`）が PATH に入っていません。登録のときにフルパスを書いても構いません
+- `claude mcp list` で `csharp-agent-tools` が `Connected` になっているか確かめてください
+- `csharp-agent-tools --version` がターミナルで動くか確かめてください。動かなければ、`~/.cargo/bin`（Windows では `%USERPROFILE%\.cargo\bin`）が PATH に入っていません。登録のときにフルパスを書いても構いません
 
 ```sh
-claude mcp add csharp-mcp -- /Users/you/.cargo/bin/csharp-mcp
+claude mcp add csharp-agent-tools -- /Users/you/.cargo/bin/csharp-agent-tools
 ```
 
 ### シンボルが見つからない

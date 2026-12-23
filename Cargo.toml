@@ -6,9 +6,9 @@ members = ["crates/*"]
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
-repository = "https://github.com/chinpanGX/csharp-mcp"
+repository = "https://github.com/chinpanGX/csharp-agent-tools"
 
 [workspace.dependencies]
 tree-sitter = "0.27"
 tree-sitter-c-sharp = "0.24"
-csharp-mcp-syntax = { path = "crates/csharp-mcp-syntax" }
+csharp-agent-tools-syntax = { path = "crates/csharp-agent-tools-syntax" }

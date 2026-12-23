@@ -1,10 +1,10 @@
-"""csharp-mcp と Serena を同じ場面で測る。定義は docs/benchmark.md。
+"""csharp-agent-tools と Serena を同じ場面で測る。定義は docs/benchmark.md。
 
 1. シンボルを選ぶ(固定シード。どちらのツールの結果も見ずに決まる):
-   python bench/run.py sample --project P --csharp-mcp EXE --out symbols.json
+   python bench/run.py sample --project P --csharp-agent-tools EXE --out symbols.json
 2. ツールごとに測る(1 つずつ動かす。同時に動かさない):
    python bench/run.py measure --tool serena --project P --symbols symbols.json --label serena --out serena.json
-   python bench/run.py measure --tool csharp-mcp --csharp-mcp EXE --worker WORKER --project P --symbols symbols.json --label main --out main.json
+   python bench/run.py measure --tool csharp-agent-tools --csharp-agent-tools EXE --worker WORKER --project P --symbols symbols.json --label main --out main.json
    measure は、検索の場面のあとに、メンバーを読んで書き換える場面も測る(終わったらファイルを元に戻す)。
 3. AI が読む量をトークン数で数える(Anthropic の API の count_tokens。計測とは別に動かす):
    python bench/run.py tokens serena.json main.json
@@ -48,7 +48,7 @@ TYPE_KINDS = [5, 10, 11, 23]  # クラスの検索で Serena に渡す LSP の S
 REWRITE_MARK = "// BenchRewrite"  # 書き換えの場面で、宣言に足すコメントの行
 TOKEN_MODEL = "claude-opus-5-5"  # トークン数はモデルの tokenizer で変わるので、結果に残す
 HEAVY_FILES = 20  # 名前がこの数以上のファイルに現れるシンボルを「多い」層にする
-WAIT_MS = 30000  # csharp-mcp の wait_for_ready_ms(最大)。既定(2500)での近似の数は別に測る
+WAIT_MS = 30000  # csharp-agent-tools の wait_for_ready_ms(最大)。既定(2500)での近似の数は別に測る
 TOO_LONG = "The answer is too long"  # Serena は答えが長すぎると、この 1 行と、そのあとに縮めた答え(あれば)を返す
 SHORT = "References without surrounding lines:"  # 縮めた答えのうち、参照の行が残る形
 ATTRIBUTES = r'^\s*(?:\[(?:"(?:[^"\\]|\\.)*"|[^\]"])*\]\s*)+'  # 行頭の属性([SerializeField] など。文字列の中の ] は閉じにしない)
@@ -91,14 +91,14 @@ def with_position(root, q, decl):
 # ---- ツールごとの起動と検索 ----
 
 def start(tool, a, extra=()):
-    """extra は csharp-mcp に足す引数(Serena には渡さない)"""
+    """extra は csharp-agent-tools に足す引数(Serena には渡さない)"""
     root = pathlib.Path(a.project)
     if tool == "serena":
         env = dict(os.environ, SERENA_HOME=str(pathlib.Path(a.serena_home).resolve()), PYTHONIOENCODING="utf-8")
         cmd = [a.serena, "start-mcp-server", "--project", str(root), "--context", "claude-code", "--agent-interface", "tools",
                "--enable-web-dashboard", "false", "--open-web-dashboard", "false"]
         return Mcp(cmd, root, env)
-    return Mcp([a.csharp_mcp, "--root", str(root), "--worker", a.worker, *extra], root, dict(os.environ))
+    return Mcp([a.csharp_agent_tools, "--root", str(root), "--worker", a.worker, *extra], root, dict(os.environ))
 
 
 def parse_refs(tool, t):
@@ -158,7 +158,7 @@ def symbol_files(tool, t, name):
 
 
 def symbol_search(tool, m, name, types=False):
-    """名前でシンボルを探す。t は秒(エラーなら None)。csharp-mcp は件数の上限を最大(200)にする(Serena に上限はない)。
+    """名前でシンボルを探す。t は秒(エラーなら None)。csharp-agent-tools は件数の上限を最大(200)にする(Serena に上限はない)。
     types なら、型(クラス、構造体、インターフェース、enum)だけを探す"""
     if tool == "serena":
         t, e, dt = m.call("find_symbol", name_path_pattern=name, substring_matching=True, **({"include_kinds": TYPE_KINDS} if types else {}))
@@ -410,7 +410,7 @@ def marked(body):
 
 
 def declaration(tool, t):
-    """メンバーを読んだ答え t から、(宣言の文字列, csharp-mcp の anchor, その hash)。読み取れなければ None"""
+    """メンバーを読んだ答え t から、(宣言の文字列, csharp-agent-tools の anchor, その hash)。読み取れなければ None"""
     if tool == "serena":
         try:
             found = json.loads(t)
@@ -436,7 +436,7 @@ def edit_check(original, new):
 
 
 def rewrite_targets(qs):
-    """書き換える場面で使うシンボル。メソッドだけ。オーバーロードは、csharp-mcp に名前だけでは指せないので外す"""
+    """書き換える場面で使うシンボル。メソッドだけ。オーバーロードは、csharp-agent-tools に名前だけでは指せないので外す"""
     return [q for q in qs if q["kind"] == "M" and not q["np"].endswith("]")]
 
 
@@ -475,7 +475,7 @@ def rewrite(tool, m, q, root):
 
 
 def scenario_rewrite(tool, a, qs, root, start=start):
-    """メンバーを読んで書き換える。選んだシンボルは Packages/ にあるので、csharp-mcp は Packages/ にも書けるようにして起動する。
+    """メンバーを読んで書き換える。選んだシンボルは Packages/ にあるので、csharp-agent-tools は Packages/ にも書けるようにして起動する。
     検索の場面の起動のしかたを変えないように、別のセッションで測る"""
     targets = rewrite_targets(qs)
     saved = [(root / q["path"]).read_bytes() for q in targets]
@@ -565,7 +565,7 @@ def cmd_sample(a):
     layer = lambda k, n: (k, n >= HEAVY_FILES)  # noqa: E731
     want = {(k, heavy): a.count // 8 for k in "TMPF" for heavy in (True, False)}
     out = []
-    m = Mcp([a.csharp_mcp, "--root", str(root)], root, dict(os.environ))  # 第1層だけで足りる
+    m = Mcp([a.csharp_agent_tools, "--root", str(root)], root, dict(os.environ))  # 第1層だけで足りる
     try:
         for path in files:
             if not any(want.values()):
@@ -619,7 +619,7 @@ def cmd_measure(a):
     pv = (root / "ProjectSettings/ProjectVersion.txt")
     meta = {
         "tool": a.tool, "label": a.label, "date": datetime.datetime.now().isoformat(timespec="seconds"),
-        "tool_version": version([a.serena, "--version"]) if a.tool == "serena" else version([a.csharp_mcp, "--version"]),
+        "tool_version": version([a.serena, "--version"]) if a.tool == "serena" else version([a.csharp_agent_tools, "--version"]),
         "os": platform.platform(), "machine": platform.machine(), "cores": os.cpu_count(), "python": platform.python_version(),
         "dotnet": version(["dotnet", "--version"]),
         "unity": pv.read_text("utf-8").split("\n")[0] if pv.exists() else None,
@@ -648,7 +648,7 @@ def cmd_measure(a):
         say(f"  first session (caches built): {res['first_ever']}s")
         res["cold"] = scenario_cold(a.tool, a, qs[:a.cold])
         save()
-        if a.tool == "csharp-mcp":
+        if a.tool == "csharp-agent-tools":
             say("  with the default wait_for_ready_ms:")
             res["cold_default"] = scenario_cold(a.tool, a, qs[:a.cold], wait=None)
         for i in range(a.runs):
@@ -712,16 +712,16 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("sample")
     s.add_argument("--project", required=True)
-    s.add_argument("--csharp-mcp", required=True)
+    s.add_argument("--csharp-agent-tools", required=True)
     s.add_argument("--count", type=int, default=40)
     s.add_argument("--out", required=True)
     m = sub.add_parser("measure")
-    m.add_argument("--tool", choices=["csharp-mcp", "serena"], required=True)
+    m.add_argument("--tool", choices=["csharp-agent-tools", "serena"], required=True)
     m.add_argument("--project", required=True)
     m.add_argument("--symbols", required=True)
     m.add_argument("--label", required=True)
     m.add_argument("--out", required=True)
-    m.add_argument("--csharp-mcp")
+    m.add_argument("--csharp-agent-tools")
     m.add_argument("--worker")
     m.add_argument("--serena", default=shutil.which("serena") or os.path.expanduser("~/.local/bin/serena"))
     m.add_argument("--serena-home", help="Serena の設定とログの置き場所(普段の設定を使わない)。既定は --out と同じフォルダの serena-home")
@@ -732,13 +732,13 @@ def main():
     a = ap.parse_args()
     if a.cmd == "sample" and a.count % 8:
         ap.error("--count must be a multiple of 8 (4 kinds x 2 layers)")
-    for k in ("csharp_mcp", "worker"):  # サーバーはプロジェクトのフォルダで起動するので、相対パスのままでは見つからない
+    for k in ("csharp_agent_tools", "worker"):  # サーバーはプロジェクトのフォルダで起動するので、相対パスのままでは見つからない
         if getattr(a, k, None):
             setattr(a, k, str(pathlib.Path(getattr(a, k)).resolve()))
     if a.cmd == "measure" and not a.serena_home:
         a.serena_home = str(pathlib.Path(a.out).resolve().parent / "serena-home")
-    if a.cmd == "measure" and a.tool == "csharp-mcp" and not (a.csharp_mcp and a.worker):
-        ap.error("--csharp-mcp and --worker are required for csharp-mcp")
+    if a.cmd == "measure" and a.tool == "csharp-agent-tools" and not (a.csharp_agent_tools and a.worker):
+        ap.error("--csharp-agent-tools and --worker are required for csharp-agent-tools")
     {"sample": cmd_sample, "measure": cmd_measure, "tokens": cmd_tokens}[a.cmd](a)
 
 

@@ -1,4 +1,4 @@
-# csharp-mcp
+# csharp-agent-tools
 
 Unity と .NET のプロジェクトの C# コードを、AI コーディングエージェント（Claude Code など）が**速く・少ないトークンで**検索・理解・編集するための MCP サーバーです。
 
@@ -25,24 +25,24 @@ Unity と .NET のプロジェクトの C# コードを、AI コーディング�
 
 ```sh
 # Rust（https://rustup.rs）を入れてから
-cargo install --locked --git https://github.com/chinpanGX/csharp-mcp csharp-mcp
+cargo install --locked --git https://github.com/chinpanGX/csharp-agent-tools csharp-agent-tools
 
 # Unity か .NET のプロジェクトのフォルダで Claude Code に登録
 cd /path/to/YourProject
-claude mcp add csharp-mcp -- csharp-mcp
+claude mcp add csharp-agent-tools -- csharp-agent-tools
 ```
 
 ここまでで、`find_references` 以外のツールが使えます。`find_references` を正確な結果で使うには、C# のワーカーも入れます（.NET 10 SDK が必要）。
 
 ```sh
-git clone https://github.com/chinpanGX/csharp-mcp
-cd csharp-mcp
-dotnet publish worker/CSharpMcp.Worker -c Release -o target/worker
+git clone https://github.com/chinpanGX/csharp-agent-tools
+cd csharp-agent-tools
+dotnet publish worker/CSharpAgentTools.Worker -c Release -o target/worker
 
-# ワーカーの場所を付けて登録し直す（Windows では csharp-mcp-worker.exe）
+# ワーカーの場所を付けて登録し直す（Windows では csharp-agent-tools-worker.exe）
 cd /path/to/YourProject
-claude mcp remove csharp-mcp
-claude mcp add csharp-mcp -- csharp-mcp --worker /path/to/csharp-mcp/target/worker/csharp-mcp-worker
+claude mcp remove csharp-agent-tools
+claude mcp add csharp-agent-tools -- csharp-agent-tools --worker /path/to/csharp-agent-tools/target/worker/csharp-agent-tools-worker
 ```
 
 .NET のプロジェクト(Unity でないフォルダ)では、ワーカーが IDE と同じく MSBuild の design-time build を行うので、**リポジトリの MSBuild のコードが動きます**。
@@ -58,10 +58,10 @@ claude mcp add csharp-mcp -- csharp-mcp --worker /path/to/csharp-mcp/target/work
 
 | パス | 内容 |
 | :--- | :--- |
-| `crates/csharp-mcp` | MCP サーバー本体 |
-| `crates/csharp-mcp-syntax` | 第1層: `#if` 処理、tree-sitter パース、シンボル抽出とアンカー ID |
+| `crates/csharp-agent-tools` | MCP サーバー本体 |
+| `crates/csharp-agent-tools-syntax` | 第1層: `#if` 処理、tree-sitter パース、シンボル抽出とアンカー ID |
 | `crates/parse-survey` | 検証ツール（コーパスの構文エラー率と速度を測る） |
-| `worker/CSharpMcp.Worker` | 第2層: C#（Roslyn）のワーカー。csproj の読み込みと参照検索 |
+| `worker/CSharpAgentTools.Worker` | 第2層: C#（Roslyn）のワーカー。csproj の読み込みと参照検索 |
 | `spikes/RoslynUnityProbe` | 検証ツール（Roslyn で Unity の csproj を読む） |
 | `bench/` | Serena を基準線にしたベンチマーク（[定義と実行のしかた](docs/benchmark.md)） |
 | `docs/` | 利用者向けドキュメントと検証結果 |

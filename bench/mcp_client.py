@@ -1,4 +1,4 @@
-"""MCP の stdio クライアント。csharp-mcp と Serena の両方を同じ方法で動かす。"""
+"""MCP の stdio クライアント。csharp-agent-tools と Serena の両方を同じ方法で動かす。"""
 import json
 import queue
 import subprocess
@@ -21,7 +21,7 @@ class Mcp:
         threading.Thread(target=self._err, daemon=True).start()
         try:
             self.req("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
-                                    "clientInfo": {"name": "csharp-mcp-bench", "version": "1"}}, init_timeout)
+                                    "clientInfo": {"name": "csharp-agent-tools-bench", "version": "1"}}, init_timeout)
             self._write({"jsonrpc": "2.0", "method": "notifications/initialized"})
         except BaseException:
             self.close()  # 初期化に失敗したプロセスを残さない(次の計測を乱す)

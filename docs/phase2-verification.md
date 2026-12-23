@@ -9,7 +9,7 @@ Unity と実際の Unity プロジェクトが要る確認です。CI では動�
 cd C:\Work\csharp-mcp
 git pull
 cargo build --release
-dotnet publish worker/CSharpMcp.Worker -c Release -o target/worker
+dotnet publish worker/CSharpAgentTools.Worker -c Release -o target/worker
 ```
 
 対象の Unity プロジェクトで、csproj を作っておきます。作るには、Unity の **Preferences > External Tools > Regenerate project files** を実行します。
@@ -17,7 +17,7 @@ dotnet publish worker/CSharpMcp.Worker -c Release -o target/worker
 Claude Code に登録します（`<Unityプロジェクト>` は実際のパス）。
 
 ```powershell
-claude mcp add csharp-mcp -- C:\Work\csharp-mcp\target\release\csharp-mcp.exe --root <Unityプロジェクト> --worker C:\Work\csharp-mcp\target\worker\csharp-mcp-worker.exe
+claude mcp add csharp-agent-tools -- C:\Work\csharp-mcp\target\release\csharp-agent-tools.exe --root <Unityプロジェクト> --worker C:\Work\csharp-mcp\target\worker\csharp-agent-tools-worker.exe
 ```
 
 ログ（標準エラー）に `worker state: Ready(...)` が出るまでの時間と、`projects` / `documents` の数を控えます。

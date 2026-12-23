@@ -232,7 +232,7 @@ def errors(r):
 
 
 def output_agreement(a, b):
-    """csharp-mcp の変更の前後で、答えの文字列が同じ件数。[(場面, 同じ件数, 全件数)]"""
+    """csharp-agent-tools の変更の前後で、答えの文字列が同じ件数。[(場面, 同じ件数, 全件数)]"""
     def shas(r):
         w = r["warm"]
         out = {"起動直後": [c["sha"] for c in r["cold"]], "起動から最初の結果": [x["first"]["sha"] for x in w]}
@@ -348,7 +348,8 @@ def main(argv=None):
             print(f"### エラーの内容: {r['meta']['label']}" + ("" if r["complete"] else "(計測が途中で止まった)"))
             for e in errors(r):
                 print(f"- {e[:200]}")
-    same_tool = [r for r in runs if r["meta"]["tool"] == "csharp-mcp"]
+    # 改名の前に測った結果は、tool に古い名前が入っている
+    same_tool = [r for r in runs if r["meta"]["tool"] != "serena"]
     for a, b in zip(same_tool, same_tool[1:]):
         print()
         print(f"### 出力の一致(変更の前後): {a['meta']['label']} と {b['meta']['label']}")

@@ -44,7 +44,7 @@ jobs:
             8.0.x
             10.0.x
       - run: dotnet build spikes/RoslynUnityProbe -c Release
-      - run: dotnet test worker/CSharpMcp.Worker.Tests -c Release
+      - run: dotnet test worker/CSharpAgentTools.Worker.Tests -c Release
 
   # 本物の C# ワーカーを使って、Rust のサーバーから find_references を通しで確かめる
   e2e:
@@ -65,10 +65,10 @@ jobs:
             10.0.x
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: dotnet publish worker/CSharpMcp.Worker -c Release -o target/worker
-      - run: cargo build -p csharp-mcp
+      - run: dotnet publish worker/CSharpAgentTools.Worker -c Release -o target/worker
+      - run: cargo build -p csharp-agent-tools
       - shell: bash
-        run: cargo run -p csharp-mcp --example worker_e2e -- target/worker "target/debug/csharp-mcp$([ "$RUNNER_OS" = Windows ] && echo .exe)"
+        run: cargo run -p csharp-agent-tools --example worker_e2e -- target/worker "target/debug/csharp-agent-tools$([ "$RUNNER_OS" = Windows ] && echo .exe)"
 
   hooks:
     name: Hooks (${{ matrix.os }})
