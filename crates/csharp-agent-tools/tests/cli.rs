@@ -1,16 +1,13 @@
 //! MCP を通さずに 1 回だけ実行するコマンド。
 
-use std::io::{BufRead, BufReader, Read, Write};
+mod common;
+
+use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 
+use common::{Mcp, exe, write};
 use serde_json::{Value, json};
-
-fn exe() -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_csharp-agent-tools"));
-    c.env_remove("CSHARP_AGENT_TOOLS_WORKER");
-    c
-}
 
 fn run(root: &Path, args: &[&str]) -> Output {
     exe()
@@ -24,43 +21,9 @@ fn run(root: &Path, args: &[&str]) -> Output {
 
 /// 新しいサーバーの、最初のツールの答え。
 fn mcp(root: &Path, tool: &str, arguments: Value) -> String {
-    let mut child = exe()
-        .args(["--no-semantic", "--root"])
-        .arg(root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-    let mut call = |v: Value| -> Value {
-        writeln!(stdin, "{v}").unwrap();
-        let mut line = String::new();
-        stdout.read_line(&mut line).unwrap();
-        serde_json::from_str(&line).unwrap()
-    };
-    call(
-        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-        "protocolVersion":"2025-06-18","capabilities":{},
-        "clientInfo":{"name":"test","version":"0"}}}),
-    );
-    let r = call(
-        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
-        "name":tool,"arguments":arguments}}),
-    );
-    drop(stdin);
-    child.wait().unwrap();
-    r["result"]["content"][0]["text"]
-        .as_str()
+    Mcp::start(exe().args(["--no-semantic", "--root"]).arg(root))
+        .call(tool, arguments)
         .unwrap()
-        .to_string()
-}
-
-fn write(root: &Path, rel: &str, text: &str) {
-    let p = root.join(rel);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    std::fs::write(p, text).unwrap();
 }
 
 const PLAYER: &str = "namespace Game\n{\n    public class Player\n    {\n        int _hp; // 体力\n        public void Move(int x) { list.Sort(); }\n#if UNITY_EDITOR\n        void Debug() { }\n#endif\n    }\n}\n";

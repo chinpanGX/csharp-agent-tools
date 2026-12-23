@@ -1,7 +1,7 @@
 //! MCP サーバー（rmcp）。ツールの引数を受け取り、`tools` を呼んで文字列を返す。
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -13,6 +13,7 @@ use serde::Deserialize;
 use crate::edit::{self, EditAction, EditRequest};
 use crate::format::header;
 use crate::refs;
+use crate::roots::Roots;
 use crate::search::{self, KindFilter, PatternQuery, SymbolQuery};
 use crate::tools::{self, Context, OutlineOptions, VisibilityFilter};
 use crate::workspace::Workspace;
@@ -29,6 +30,8 @@ pub struct OutlineParams {
     pub max_depth: Option<usize>,
     /// Maximum number of lines (default 200).
     pub limit: Option<usize>,
+    /// Read another project instead: its folder, under one given with --allow-root. path and path_glob are then relative to that project.
+    pub root: Option<String>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -39,6 +42,8 @@ pub struct BodyParams {
     pub anchors: Vec<String>,
     /// Also return the file's using directives and the fields of the containing type (default false).
     pub include_context: Option<bool>,
+    /// Read another project instead: its folder, under one given with --allow-root. path and path_glob are then relative to that project.
+    pub root: Option<String>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -51,6 +56,8 @@ pub struct SearchSymbolsParams {
     pub path_glob: Option<String>,
     /// Maximum number of results (default 50, max 200).
     pub limit: Option<usize>,
+    /// Read another project instead: its folder, under one given with --allow-root. path and path_glob are then relative to that project.
+    pub root: Option<String>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -65,6 +72,8 @@ pub struct SearchPatternParams {
     pub context_lines: Option<usize>,
     /// Maximum number of matching lines (default 50, max 200).
     pub limit: Option<usize>,
+    /// Read another project instead: its folder, under one given with --allow-root. path and path_glob are then relative to that project.
+    pub root: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -113,6 +122,15 @@ pub enum LayerOneCall {
 }
 
 impl LayerOneCall {
+    fn root(&self) -> Option<&str> {
+        match self {
+            Self::Outline(p) => p.root.as_deref(),
+            Self::Body(p) => p.root.as_deref(),
+            Self::SearchSymbols(p) => p.root.as_deref(),
+            Self::SearchPattern(p) => p.root.as_deref(),
+        }
+    }
+
     pub fn run(self, ctx: &Context) -> Result<String, String> {
         match self {
             Self::Outline(p) => {
@@ -179,31 +197,44 @@ fn notes(ws: &Workspace, first: bool, entries_every_time: bool) -> String {
     head
 }
 
+/// そのプロジェクトの起動時の注意を、最初に成功した応答の先頭に付ける。
+fn with_notes(ctx: &Context, body: String, entries_every_time: bool) -> String {
+    let first = !ctx.notes_reported.swap(true, Ordering::Relaxed);
+    notes(&ctx.workspace(), first, entries_every_time) + &body
+}
+
 /// MCP を通さずに 1 回だけ実行する。答えは、MCP の最初の応答と同じ文字列になる。
 pub fn run_once(ctx: &Context, call: LayerOneCall) -> Result<String, String> {
-    let body = call.run(ctx)?;
-    Ok(notes(&ctx.workspace(), true, false) + &body)
+    Ok(with_notes(ctx, call.run(ctx)?, false))
 }
 
 #[derive(Clone)]
 pub struct Server {
     ctx: Arc<Context>,
-    /// 起動時の注意を最初の応答で一度だけ出すためのフラグ。
-    startup_reported: Arc<AtomicBool>,
+    roots: Arc<Roots>,
     tool_router: ToolRouter<Self>,
 }
 
 #[tool_router]
 impl Server {
-    pub fn new(ctx: Context) -> Self {
+    pub fn new(ctx: Context, roots: Roots) -> Self {
         let mut tool_router = Self::tool_router();
         if ctx.guard.read_only() {
             // 必ず拒否するツールを見せると、AI が呼んで失敗する往復と、説明を読む分が無駄になる
             tool_router.remove_route("edit_symbol");
         }
+        if roots.is_empty() {
+            // 使えない引数の説明を、AI に毎回読ませない
+            for route in tool_router.map.values_mut() {
+                let schema = Arc::make_mut(&mut route.attr.input_schema);
+                if let Some(p) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) {
+                    p.remove("root");
+                }
+            }
+        }
         Self {
             ctx: Arc::new(ctx),
-            startup_reported: Arc::new(AtomicBool::new(false)),
+            roots: Arc::new(roots),
             tool_router,
         }
     }
@@ -212,22 +243,17 @@ impl Server {
         self.ctx.clone()
     }
 
-    /// 起動時の警告を、最初に成功した応答の先頭に付ける。
-    fn with_startup_notes(&self, body: String) -> String {
-        self.with_notes(body, false)
-    }
-
-    fn with_notes(&self, body: String, entries_every_time: bool) -> String {
-        let first = !self.startup_reported.swap(true, Ordering::Relaxed);
-        notes(&self.ctx.workspace(), first, entries_every_time) + &body
-    }
-
     async fn layer_one(&self, call: LayerOneCall) -> Result<String, String> {
-        let ctx = self.ctx.clone();
-        let out = tokio::task::spawn_blocking(move || call.run(&ctx))
-            .await
-            .map_err(|e| e.to_string())??;
-        Ok(self.with_startup_notes(out))
+        let (main, roots) = (self.ctx.clone(), self.roots.clone());
+        tokio::task::spawn_blocking(move || {
+            let ctx = match call.root() {
+                Some(root) => roots.get(&main, root)?,
+                None => main,
+            };
+            Ok(with_notes(&ctx, call.run(&ctx)?, false))
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     #[tool(
@@ -299,7 +325,7 @@ impl Server {
             w.notify("filesChanged", serde_json::json!({ "paths": [display] }));
             self.ctx.refresh_baseline([abs]);
         }
-        Ok(self.with_startup_notes(out))
+        Ok(with_notes(&self.ctx, out, false))
     }
 
     #[tool(
@@ -324,7 +350,7 @@ impl Server {
             ),
         };
         let out = refs::find_references(self.ctx.clone(), q).await?;
-        Ok(self.with_notes(out, true))
+        Ok(with_notes(&self.ctx, out, true))
     }
 }
 

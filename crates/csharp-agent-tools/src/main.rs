@@ -8,6 +8,7 @@ mod edit;
 mod format;
 mod paths;
 mod refs;
+mod roots;
 mod search;
 mod server;
 mod tools;
@@ -20,35 +21,25 @@ use std::process::ExitCode;
 use rmcp::ServiceExt;
 
 use crate::cli::Command;
-use crate::paths::PathGuard;
+use crate::roots::Roots;
 use crate::tools::Context;
-use crate::workspace::Workspace;
 
-/// ルートを決めて開く。`write_roots` は Unity かどうかから、書き込める領域を決める。
-fn open(
-    root: Option<&std::path::Path>,
-    solution: Option<&std::path::Path>,
-    write_roots: impl FnOnce(bool) -> Vec<std::path::PathBuf>,
-    read_only: bool,
-) -> Result<(PathGuard, Workspace), String> {
-    let choice = match root {
+fn choose_root(root: Option<&std::path::Path>, has_solution: bool) -> workspace::RootChoice {
+    match root {
         Some(root) => workspace::RootChoice::keep(root),
-        None => workspace::choose_root(std::path::Path::new("."), solution.is_some()),
-    };
-    let unity = workspace::is_unity_root(&choice.root);
-    let guard = PathGuard::new(&choice.root, &write_roots(unity), read_only)
-        .map_err(|e| format!("cannot open root {}: {e}", choice.root.display()))?;
-    let guard = if unity { guard } else { guard.dotnet() };
-    let mut workspace = Workspace::load(guard.root(), solution);
-    workspace.warnings.extend(choice.warning);
-    workspace.root_note = choice.note;
-    Ok((guard, workspace))
+        None => workspace::choose_root(std::path::Path::new("."), has_solution),
+    }
 }
 
 /// サブコマンド: ツールを 1 回だけ実行し、答えを標準出力に出す。
 fn run_once(o: cli::Once) -> Result<(), String> {
     use std::io::Write;
-    let (guard, workspace) = open(o.root.as_deref(), o.solution.as_deref(), |_| vec![], true)?;
+    let (guard, workspace) = roots::open(
+        choose_root(o.root.as_deref(), o.solution.is_some()),
+        o.solution.as_deref(),
+        |_| vec![],
+        true,
+    )?;
     let text = server::run_once(&Context::new(guard, workspace), o.call)?;
     let mut out = std::io::stdout().lock();
     match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
@@ -143,13 +134,20 @@ async fn main() -> ExitCode {
         }
     };
 
-    let (guard, workspace) = match open(
-        opts.root.as_deref(),
+    let (guard, workspace) = match roots::open(
+        choose_root(opts.root.as_deref(), opts.solution.is_some()),
         opts.solution.as_deref(),
         |unity| opts.write_roots(unity),
         opts.read_only,
     ) {
         Ok(v) => v,
+        Err(e) => {
+            eprintln!("csharp-agent-tools: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let roots = match Roots::new(&opts.allow_root) {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("csharp-agent-tools: {e}");
             return ExitCode::from(2);
@@ -189,7 +187,7 @@ async fn main() -> ExitCode {
         start_worker(&opts, ctx.guard.root(), Some(entries))
     };
     ctx.worker = worker.clone();
-    let server = server::Server::new(ctx);
+    let server = server::Server::new(ctx, roots);
     // ワーカーがあるときだけファイルを監視する（第1層のキャッシュは検索のたびに更新日時で確かめる）。
     let _watch = if worker.is_some() {
         match watch::start(server.context(), watch::DEFAULT_DEBOUNCE) {

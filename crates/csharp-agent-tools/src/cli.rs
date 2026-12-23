@@ -30,6 +30,8 @@ OPTIONS:
     --read-only           Reject every write and do not list edit_symbol
     --allow-write <DIR>   Also allow writes under DIR (repeatable; default writable area is Assets/
                           in Unity projects and the whole root in .NET projects)
+    --allow-root <DIR>    Let the syntax tools read other projects under DIR with their root argument
+                          (repeatable; read only)
     --no-semantic         Do not start the C# worker (syntax layer only). In .NET projects the
                           worker runs the repository's MSBuild code to load the projects
     --worker <PATH>       C# worker for semantic tools (default: $CSHARP_AGENT_TOOLS_WORKER, then
@@ -45,6 +47,7 @@ pub struct Options {
     pub solution: Option<PathBuf>,
     pub read_only: bool,
     pub allow_write: Vec<PathBuf>,
+    pub allow_root: Vec<PathBuf>,
     pub worker: Option<PathBuf>,
     pub no_semantic: bool,
 }
@@ -143,6 +146,7 @@ fn parse_once(name: &str, args: impl Iterator<Item = String>) -> Result<Command,
     }
     let call = match name {
         "outline" => LayerOneCall::Outline(OutlineParams {
+            root: None,
             path: first,
             include_fields: Some(!no_fields),
             visibility,
@@ -150,17 +154,20 @@ fn parse_once(name: &str, args: impl Iterator<Item = String>) -> Result<Command,
             limit,
         }),
         "symbol-body" => LayerOneCall::Body(BodyParams {
+            root: None,
             path: first,
             anchors: rest,
             include_context: Some(include_context),
         }),
         "search-symbols" => LayerOneCall::SearchSymbols(SearchSymbolsParams {
+            root: None,
             query: first,
             kind,
             path_glob,
             limit,
         }),
         _ => LayerOneCall::SearchPattern(SearchPatternParams {
+            root: None,
             pattern: first,
             path_glob,
             case_sensitive: Some(case_sensitive),
@@ -181,6 +188,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
         solution: None,
         read_only: false,
         allow_write: Vec::new(),
+        allow_root: Vec::new(),
         worker: None,
         no_semantic: false,
     };
@@ -209,6 +217,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
             "--allow-write" => opts
                 .allow_write
                 .push(PathBuf::from(value("--allow-write")?)),
+            "--allow-root" => opts.allow_root.push(PathBuf::from(value("--allow-root")?)),
             "--worker" => opts.worker = Some(PathBuf::from(value("--worker")?)),
             "--read-only" if inline.is_none() => opts.read_only = true,
             "--no-semantic" if inline.is_none() => opts.no_semantic = true,

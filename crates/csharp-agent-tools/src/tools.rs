@@ -26,6 +26,8 @@ pub struct Context {
     /// .NET: 取りこぼしの安全網の基準(`watch::sweep`)。`mark_load_start` で作る。Unity では None。
     baseline: std::sync::Mutex<Option<crate::watch::Snapshot>>,
     pub cache: FileCache,
+    /// 起動時の注意を、最初の応答で一度だけ出すためのフラグ。
+    pub notes_reported: std::sync::atomic::AtomicBool,
     /// 書き込みは 1 つずつ行う（読み込みから置き換えまでを直列にする。仕様 3.3 の単一ライター）。
     pub write_lock: std::sync::Mutex<()>,
     /// 第2層のワーカー。なければ第1層だけで答える。
@@ -54,6 +56,7 @@ impl Context {
             load_sources: Default::default(),
             baseline: Default::default(),
             cache: FileCache::default(),
+            notes_reported: Default::default(),
             write_lock: std::sync::Mutex::new(()),
             worker: None,
             recent_writes: Default::default(),

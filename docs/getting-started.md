@@ -158,12 +158,24 @@ Unity のプロジェクトでは、ワーカーは Unity が作った `.csproj`
 | `--solution <PATH>` | Unity: プリプロセッサシンボルを読む `.csproj` です（ルートからの相対パス）。`.sln` を指定すると、その `.sln` と同じフォルダの `.csproj` をすべて読みます（`.sln` の中身は読みません）。省くと、ルート直下の `.csproj` をすべて読みます。1 つもなければ、3 階層下まで探します。.NET: 読み込む `.csproj` / `.sln` / `.slnx` / `.slnf` です |
 | `--read-only` | 書き込みをすべて拒否します。`edit_symbol` はツールの一覧に出ません |
 | `--allow-write <DIR>` | 既定のほかにも書き込みを許可します。既定は、Unity では `Assets/`、.NET ではルート全体です。複数回指定できます（例: `--allow-write Packages/com.example.mypackage`） |
+| `--allow-root <DIR>` | このフォルダの下にある別のプロジェクトを、ツールの `root` 引数で読めるようにします。読み取りだけです。複数回指定できます。相対パスは、サーバーを起動したフォルダから数えます |
 | `--no-semantic` | C# ワーカーを起動しません（`find_references` は近似になります）。.NET のプロジェクトで、リポジトリの MSBuild のコードを動かしたくないときにも使います |
 | `--worker <PATH>` | `find_references` に使う C# ワーカーの実行ファイルです。既定は、環境変数 `CSHARP_AGENT_TOOLS_WORKER` です。なければ、`csharp-agent-tools` と同じフォルダの `csharp-agent-tools-worker` です |
 | `-h`, `--help` | ヘルプ |
 | `-V`, `--version` | バージョン |
 
 ログは標準エラーに出ます。標準出力は MCP の通信専用です。
+
+## 別のフォルダのプロジェクトも読む
+
+設計書のリポジトリから、コードのリポジトリを読むときなどに使います。`--allow-root` で、読んでよいフォルダを決めます。
+
+```sh
+claude mcp add csharp-agent-tools -- csharp-agent-tools --allow-root /path/to/repos
+```
+
+ツールの `root` 引数に、そのフォルダか、下のプロジェクトのフォルダを渡します。あとから作ったフォルダも、起動し直さずに読めます。
+使えるツールと制約は、[ツールリファレンス](tools.md#別のプロジェクトを読むroot)を見てください。
 
 ## 1 回だけ実行する
 
