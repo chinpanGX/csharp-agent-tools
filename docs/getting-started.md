@@ -11,6 +11,8 @@
 
 ## インストール
 
+Claude Code では、プラグインの `setup` スキルがこのページのインストール、登録、ワーカーのビルドを行います。入れ方は [README](../README.md#はじめかた) にあります。手で入れるときは、次に進んでください。
+
 ```sh
 cargo install --locked --git https://github.com/chinpanGX/csharp-agent-tools csharp-agent-tools
 ```
@@ -74,7 +76,7 @@ claude mcp add --scope project csharp-agent-tools -- csharp-agent-tools
 }
 ```
 
-登録できたかは `claude mcp list` で確かめられます。Claude Code の中では `/mcp` で状態を見られます。
+登録できたかは `claude mcp list` で確かめられます。Claude Code の中では `/mcp` で状態を見られます。起動中の Claude Code には、新しい登録が反映されません。登録したあとに起動し直してください。
 
 ### 他の MCP クライアント
 
