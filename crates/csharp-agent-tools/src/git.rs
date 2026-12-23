@@ -362,3 +362,50 @@ impl Commit {
         parsed.insert((file.path.clone(), file.oid.clone()), entry);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::refs::tests::{fake_worker, ready, sample};
+    use crate::server::{LayerOneCall, OutlineParams};
+
+    /// ワーカーは作業ツリーの本文を持つ。コミットの本文を送ると、作業ツリーの答えが変わってしまう。
+    #[tokio::test]
+    async fn reading_a_commit_sends_nothing_to_the_worker() {
+        let (d, mut ctx) = sample();
+        for args in [
+            &["init", "-q"][..],
+            &["add", "-A"],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "1",
+            ],
+        ] {
+            run(d.path(), args).unwrap();
+        }
+        let (worker, seen) = fake_worker(ready(), |_| serde_json::json!({"result": {}})).await;
+        ctx.worker = Some(worker.clone());
+        let call = LayerOneCall::Outline(OutlineParams {
+            path: "Assets/Player.cs".to_string(),
+            rev: Some("HEAD".to_string()),
+            ..Default::default()
+        });
+        let out = call.run(&ctx).unwrap();
+        assert!(out.starts_with("[NOTE:COMMIT "), "{out}");
+        // 先に送ったものがあれば、この要求より前に届いている
+        worker
+            .request("last", serde_json::Value::Null, TIMEOUT)
+            .await
+            .unwrap();
+        let seen = seen.lock().unwrap();
+        let methods: Vec<_> = seen.iter().map(|m| m["method"].clone()).collect();
+        assert_eq!(methods, ["last"]);
+    }
+}
