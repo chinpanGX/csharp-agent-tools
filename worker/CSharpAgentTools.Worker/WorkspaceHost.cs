@@ -871,16 +871,7 @@ public sealed class WorkspaceHost
     public async Task<FindReferencesResult> FindReferencesAsync(
         string path, int line, int column, string kind, CancellationToken ct, int? byteOffset = null)
     {
-        Task changes;
-        lock (_changesGate)
-        {
-            changes = _changes;
-        }
-        await changes.WaitAsync(ct);
-        // 中身より先に読む。差し替えは中身を書いてから reloading を外すので、外れていれば新しい中身が見える
-        var reloading = Volatile.Read(ref _reloading) > 0;
-        var state = Volatile.Read(ref _state)
-            ?? throw new RpcException(RpcException.NotReady, "the workspace is not loaded yet");
+        var (state, reloading) = await CurrentAsync(ct);
         if (byteOffset is { } offset)
         {
             (line, column) = await PositionOfByteOffsetAsync(state, path, offset, ct);
@@ -899,6 +890,35 @@ public sealed class WorkspaceHost
             // 読み直しの組み立て中は、前の中身で答えている(古いかもしれない)
             Reloading = reloading ? true : null,
         };
+    }
+
+    /// <summary>ある位置の式の型と、名前の解決先。<see cref="FindReferencesAsync"/> と同じく、前に届いた変更を待ってから答える。</summary>
+    public async Task<ExpressionResult> InspectExpressionAsync(
+        string path, int line, int column, CancellationToken ct, int? byteOffset = null)
+    {
+        var (state, reloading) = await CurrentAsync(ct);
+        if (byteOffset is { } offset)
+        {
+            (line, column) = await PositionOfByteOffsetAsync(state, path, offset, ct);
+        }
+        var result = await ExpressionInspector.InspectAsync(state.Root, state.Solution, path, line, column, ct);
+        return state.Dotnet && reloading ? result with { Reloading = true } : result;
+    }
+
+    /// <summary>前に届いた変更が反映されるのを待ってからの、今の中身。</summary>
+    async Task<(State State, bool Reloading)> CurrentAsync(CancellationToken ct)
+    {
+        Task changes;
+        lock (_changesGate)
+        {
+            changes = _changes;
+        }
+        await changes.WaitAsync(ct);
+        // 中身より先に読む。差し替えは中身を書いてから reloading を外すので、外れていれば新しい中身が見える
+        var reloading = Volatile.Read(ref _reloading) > 0;
+        var state = Volatile.Read(ref _state)
+            ?? throw new RpcException(RpcException.NotReady, "the workspace is not loaded yet");
+        return (state, reloading);
     }
 
     /// <summary>

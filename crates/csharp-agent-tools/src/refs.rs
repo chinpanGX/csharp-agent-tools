@@ -293,7 +293,7 @@ fn position_of(src: &[u8], byte: usize) -> (usize, usize) {
 }
 
 /// 1 始まりの行と列（UTF-16）を、バイト位置にする。行末（最後の文字の直後）も受け付ける。
-fn byte_of(src: &[u8], line: usize, column: usize) -> Result<usize, String> {
+pub(crate) fn byte_of(src: &[u8], line: usize, column: usize) -> Result<usize, String> {
     if line == 0 || column == 0 {
         return Err("line and column start at 1".to_string());
     }
@@ -633,7 +633,7 @@ fn truncate(s: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::paths::PathGuard;
     use crate::worker::WorkerClient;
@@ -663,12 +663,12 @@ mod tests {
         (d, Context::new(guard, workspace))
     }
 
-    fn sample() -> (tempfile::TempDir, Context) {
+    pub(crate) fn sample() -> (tempfile::TempDir, Context) {
         ctx_with(&[("Assets/Player.cs", PLAYER), ("Assets/Other.cs", OTHER)])
     }
 
     /// 偽のワーカー。状態を通知し、要求を記録して `reply` の結果を返す。
-    async fn fake_worker(
+    pub(crate) async fn fake_worker(
         status: serde_json::Value,
         reply: impl Fn(&serde_json::Value) -> serde_json::Value + Send + 'static,
     ) -> (WorkerClient, Arc<Mutex<Vec<serde_json::Value>>>) {
@@ -717,7 +717,7 @@ mod tests {
         (client, seen)
     }
 
-    fn ready() -> serde_json::Value {
+    pub(crate) fn ready() -> serde_json::Value {
         json!({"state": "ready", "projects": 1, "documents": 2})
     }
 

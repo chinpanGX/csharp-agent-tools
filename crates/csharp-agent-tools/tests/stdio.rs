@@ -253,7 +253,7 @@ fn dotnet_root_warns_that_msbuild_runs_and_reports_how_the_entry_was_chosen() {
     assert!(stderr.contains("cannot start worker"), "{stderr}");
 }
 
-/// `--read-only` では、使えない `edit_symbol` を一覧と使い方の流れに出さない。ほかの 5 つは残る。
+/// `--read-only` では、使えない `edit_symbol` を一覧と使い方の流れに出さない。ほかは残る。
 #[test]
 fn read_only_hides_edit_symbol() {
     let dir = tempfile::tempdir().unwrap();
@@ -310,6 +310,7 @@ fn read_only_hides_edit_symbol() {
             "find_references",
             "get_outline",
             "get_symbol_body",
+            "get_type_info",
             "search_pattern",
             "search_symbols"
         ]
@@ -330,7 +331,7 @@ fn read_only_hides_edit_symbol() {
     );
 
     let (instructions, tools, _) = run(&[]);
-    assert_eq!(tools.as_array().unwrap().len(), 6, "{tools}");
+    assert_eq!(tools.as_array().unwrap().len(), 7, "{tools}");
     assert!(instructions.contains("edit_symbol"), "{instructions}");
 }
 

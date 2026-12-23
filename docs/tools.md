@@ -240,6 +240,34 @@ OK | hash=f28c90 | file_hash=77a1bc04 | lines=L45-L71
 
 ---
 
+## get_type_info
+
+ある位置の式の型と、名前や呼び出しの解決先を返します。第2層のワーカーが必要です。
+`var` の型、LINQ の呼び出しがどの実装か、`?.` の左側が `UnityEngine.Object` の派生か、などを確かめるときに使います。
+
+| 引数 | 必須 | 内容 |
+| :--- | :--- | :--- |
+| `path` | ○ | .cs ファイル |
+| `line` | ○ | 行(1 始まり) |
+| `column` | ○ | 列(1 始まり、UTF-16 のコード単位)。`find_references` と同じ数え方です |
+| `wait_for_ready_ms` | | 読み込みを待つ時間(既定 2500、最大 30000) |
+
+```
+expression | Where
+type | System.Collections.Generic.IEnumerable<int>
+symbol | Method System.Linq.Enumerable.Where<int>(System.Collections.Generic.IEnumerable<int>, System.Func<int, bool>)
+declared_in | System.Linq.Enumerable
+defined_at | assembly System.Linq
+```
+
+- メソッドの名前の位置では、`type` は呼び出しの結果の型です
+- `?.`、`??`、`??=` の位置では、左側の式の型を返します
+- `base_types` は、型の基底型です。近いものから順に並びます
+- `defined_at` は、ソースならパスと行です。DLL なら、アセンブリの名前です
+- 解決できない名前では、`symbol` が `-` になり、`error` にコンパイラのエラーが出ます
+- 複数のターゲットで答えが違うときは、答えごとに `projects` が付きます
+- 近似はしません。ワーカーがない、読み込み中、時間切れなどのときは、理由を付けてエラーにします
+
 ## 見出し行の一覧
 
 | 見出し | 意味 |

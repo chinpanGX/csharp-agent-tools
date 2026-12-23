@@ -18,6 +18,7 @@ Unity と .NET のプロジェクトの C# コードを、AI コーディング�
 | `get_symbol_body` | 指定したメンバーの本文だけを返す |
 | `edit_symbol` | メンバー単位の書き換え（本文の置き換え・挿入・削除・using 追加）。改行コード・BOM・インデントを保ち、構文エラーになる編集は書き込まない |
 | `find_references` | 参照・呼び出し・書き込み・実装を探す（第2層の C# ワーカーが必要。読み込み中やワーカーがないときは識別子の一致で近似） |
+| `get_type_info` | ある位置の式の型と、名前や呼び出しの解決先を返す（第2層の C# ワーカーが必要。近似はしない） |
 
 `#if UNITY_EDITOR` などの条件付きコードには `[#if UNITY_EDITOR]` の注記が付きます。.NET のプロジェクトでは、`#if` のシンボルを csproj から読みます。コンパイル診断（`get_diagnostics`）は今後追加する予定です。
 
@@ -32,7 +33,7 @@ cd /path/to/YourProject
 claude mcp add csharp-agent-tools -- csharp-agent-tools
 ```
 
-ここまでで、`find_references` 以外のツールが使えます。`find_references` を正確な結果で使うには、C# のワーカーも入れます（.NET 10 SDK が必要）。
+ここまでで、`find_references` と `get_type_info` 以外のツールが使えます。`find_references` を正確な結果で使うときと、`get_type_info` を使うときは、C# のワーカーも入れます（.NET 10 SDK が必要）。
 
 ```sh
 git clone https://github.com/chinpanGX/csharp-agent-tools

@@ -15,6 +15,7 @@ use crate::format::header;
 use crate::refs;
 use crate::roots::Roots;
 use crate::search::{self, KindFilter, PatternQuery, SymbolQuery};
+use crate::semantic;
 use crate::tools::{self, Context, OutlineOptions, VisibilityFilter};
 use crate::workspace::Workspace;
 
@@ -118,6 +119,22 @@ pub struct FindReferencesParams {
     /// How long to wait for the semantic layer to finish loading (default 2500, max 30000).
     /// After that, approximate identifier matches are returned instead.
     pub wait_for_ready_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TypeInfoParams {
+    /// .cs file relative to the project root.
+    pub path: String,
+    /// 1-based line.
+    pub line: usize,
+    /// 1-based column (UTF-16 code units).
+    pub column: usize,
+    /// How long to wait for the semantic layer to finish loading (default 2500, max 30000).
+    pub wait_for_ready_ms: Option<u64>,
+}
+
+fn wait_for_ready(ms: Option<u64>) -> std::time::Duration {
+    std::time::Duration::from_millis(ms.unwrap_or(2500).min(refs::MAX_WAIT_FOR_READY_MS))
 }
 
 /// 第1層のツールの呼び出し。MCP と 1 回だけ実行するコマンドの両方が使う。
@@ -384,13 +401,27 @@ impl Server {
             column: p.column,
             kind: refs::RefKind::parse(p.kind.as_deref())?,
             limit: p.limit.unwrap_or(50),
-            wait_for_ready: std::time::Duration::from_millis(
-                p.wait_for_ready_ms
-                    .unwrap_or(2500)
-                    .min(refs::MAX_WAIT_FOR_READY_MS),
-            ),
+            wait_for_ready: wait_for_ready(p.wait_for_ready_ms),
         };
         let out = refs::find_references(self.ctx.clone(), q).await?;
+        Ok(with_notes(&self.ctx, out, true))
+    }
+
+    #[tool(
+        name = "get_type_info",
+        description = "Type of the expression at a position (e.g. what var is) with its base types, and what a name or call there resolves to: full name, declaring type (e.g. System.Linq.Enumerable) and source location or assembly. On ?. or ??, the type of the left side. Semantic layer only: an error, never a guess, when it cannot answer."
+    )]
+    async fn get_type_info(
+        &self,
+        Parameters(p): Parameters<TypeInfoParams>,
+    ) -> Result<String, String> {
+        let q = semantic::TypeQuery {
+            path: p.path,
+            line: p.line,
+            column: p.column,
+            wait_for_ready: wait_for_ready(p.wait_for_ready_ms),
+        };
+        let out = semantic::get_type_info(self.ctx.clone(), q).await?;
         Ok(with_notes(&self.ctx, out, true))
     }
 }
@@ -403,7 +434,7 @@ fn instructions(read_only: bool) -> String {
         ", and edit_symbol to change one member using its anchor and hash"
     };
     format!(
-        "Fast, token-light C# code navigation for Unity and .NET projects. Use search_symbols to find a type or member by name, search_pattern for text such as string literals, get_outline to list the types and members of a file or folder with their anchors (e.g. M:Game.Player.Move(Vector2)#a1b2c3), then get_symbol_body to read only the members you need{edit}. Use find_references to find callers, writes and implementations of a symbol. Output is one entry per line; lines starting with [WARN:...], [NOTE:...] or [STATUS:...] describe problems or caveats."
+        "Fast, token-light C# code navigation for Unity and .NET projects. Use search_symbols to find a type or member by name, search_pattern for text such as string literals, get_outline to list the types and members of a file or folder with their anchors (e.g. M:Game.Player.Move(Vector2)#a1b2c3), then get_symbol_body to read only the members you need{edit}. Use find_references to find callers, writes and implementations of a symbol, and get_type_info for the type or resolved symbol at a position. Output is one entry per line; lines starting with [WARN:...], [NOTE:...] or [STATUS:...] describe problems or caveats."
     )
 }
 

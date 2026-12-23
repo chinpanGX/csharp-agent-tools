@@ -194,6 +194,8 @@ impl Tree {
                     .map_err(|_| format!("git has no size for {path}"))?,
             });
         }
+        // git の順は `a.b/` が `a/` より先になる。作業ツリーの走査と同じく、フォルダごとの名前の順にする
+        files.sort_by(|a, b| a.path.split('/').cmp(b.path.split('/')));
         let mut dirs = HashSet::from([String::new()]);
         let mut by_path = HashMap::new();
         for (i, f) in files.iter().enumerate() {

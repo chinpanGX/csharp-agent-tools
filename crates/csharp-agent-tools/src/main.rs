@@ -11,6 +11,7 @@ mod paths;
 mod refs;
 mod roots;
 mod search;
+mod semantic;
 mod server;
 mod tools;
 mod watch;
