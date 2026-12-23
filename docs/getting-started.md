@@ -165,6 +165,24 @@ Unity のプロジェクトでは、ワーカーは Unity が作った `.csproj`
 
 ログは標準エラーに出ます。標準出力は MCP の通信専用です。
 
+## 1 回だけ実行する
+
+MCP を通さずに、ツールを 1 回だけ実行できます。スクリプトやフックから使えます。
+
+```sh
+csharp-agent-tools outline Assets/Scripts/Player --root /path/to/YourProject
+csharp-agent-tools symbol-body Assets/Scripts/Player.cs Move --root /path/to/YourProject
+csharp-agent-tools search-symbols Player --kind type --root /path/to/YourProject
+csharp-agent-tools search-pattern '\.Sort\(' --path-glob 'Assets/**' --root /path/to/YourProject
+```
+
+- 答えは、同じ引数の MCP のツールの、最初の答えと同じです。標準出力に出します
+- エラーは標準エラー出力に出します
+- 終了コードは、成功なら 0、失敗なら 2 です。何も見つからないときも 0 です
+- C# のワーカーは使いません。.NET のプロジェクトでは、`#if` のシンボルを csproj から推測します
+- `-` で始まる文字列を検索するときは、前に `--` を置きます。オプションは `--` より前に書きます
+- 使える引数は `csharp-agent-tools --help` で確かめてください
+
 ## 使い方の流れ
 
 サーバーは、エージェントに次の順で使うよう案内します。この案内は、サーバーがクライアントに渡す説明に書いてあります。

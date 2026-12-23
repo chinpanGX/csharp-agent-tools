@@ -15,8 +15,9 @@ use crate::format::header;
 use crate::refs;
 use crate::search::{self, KindFilter, PatternQuery, SymbolQuery};
 use crate::tools::{self, Context, OutlineOptions, VisibilityFilter};
+use crate::workspace::Workspace;
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 pub struct OutlineParams {
     /// File or folder, relative to the project root (e.g. "Assets/Scripts/Player.cs" or "Assets/Scripts").
     pub path: String,
@@ -30,7 +31,7 @@ pub struct OutlineParams {
     pub limit: Option<usize>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 pub struct BodyParams {
     /// File relative to the project root.
     pub path: String,
@@ -40,7 +41,7 @@ pub struct BodyParams {
     pub include_context: Option<bool>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 pub struct SearchSymbolsParams {
     /// Symbol name, case-insensitive. Substring match, or wildcards (* and ?). A dotted query such as "Player.Move" matches qualified names.
     pub query: String,
@@ -52,7 +53,7 @@ pub struct SearchSymbolsParams {
     pub limit: Option<usize>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 pub struct SearchPatternParams {
     /// Regular expression (Rust regex syntax), matched line by line.
     pub pattern: String,
@@ -102,6 +103,88 @@ pub struct FindReferencesParams {
     pub wait_for_ready_ms: Option<u64>,
 }
 
+/// 第1層のツールの呼び出し。MCP と 1 回だけ実行するコマンドの両方が使う。
+#[derive(Debug, PartialEq, Eq)]
+pub enum LayerOneCall {
+    Outline(OutlineParams),
+    Body(BodyParams),
+    SearchSymbols(SearchSymbolsParams),
+    SearchPattern(SearchPatternParams),
+}
+
+impl LayerOneCall {
+    pub fn run(self, ctx: &Context) -> Result<String, String> {
+        match self {
+            Self::Outline(p) => {
+                let opt = OutlineOptions {
+                    include_fields: p.include_fields.unwrap_or(true),
+                    visibility: VisibilityFilter::parse(p.visibility.as_deref())?,
+                    max_depth: p.max_depth.unwrap_or(3),
+                    limit: p.limit.unwrap_or(200).max(1),
+                };
+                tools::get_outline(ctx, &p.path, &opt)
+            }
+            Self::Body(p) => {
+                tools::get_symbol_body(ctx, &p.path, &p.anchors, p.include_context.unwrap_or(false))
+            }
+            Self::SearchSymbols(p) => {
+                let q = SymbolQuery {
+                    query: p.query,
+                    kind: KindFilter::parse(p.kind.as_deref())?,
+                    path_glob: p.path_glob,
+                    limit: p.limit.unwrap_or(50),
+                };
+                search::search_symbols(ctx, &q)
+            }
+            Self::SearchPattern(p) => {
+                let q = PatternQuery {
+                    pattern: p.pattern,
+                    path_glob: p.path_glob,
+                    case_sensitive: p.case_sensitive.unwrap_or(false),
+                    context_lines: p.context_lines.unwrap_or(0),
+                    limit: p.limit.unwrap_or(50),
+                };
+                search::search_pattern(ctx, &q)
+            }
+        }
+    }
+}
+
+/// 応答の先頭に付ける起動時の注意。`first` は最初の応答か。
+/// `entries_every_time` なら、.NET の入口の決め方の見出し行を毎回付ける(`find_references` 用)。
+fn notes(ws: &Workspace, first: bool, entries_every_time: bool) -> String {
+    let mut head = String::new();
+    if first || entries_every_time {
+        for h in &ws.entry_headers {
+            head.push_str(h);
+            head.push('\n');
+        }
+    }
+    if !first {
+        return head;
+    }
+    if let Some(n) = &ws.root_note {
+        head.push_str(n);
+        head.push('\n');
+    }
+    for w in &ws.warnings {
+        let code = if ws.projects.is_empty() {
+            "NO_CSPROJ"
+        } else {
+            "CSPROJ"
+        };
+        head.push_str(&header("WARN", code, &[("note", w.clone())]));
+        head.push('\n');
+    }
+    head
+}
+
+/// MCP を通さずに 1 回だけ実行する。答えは、MCP の最初の応答と同じ文字列になる。
+pub fn run_once(ctx: &Context, call: LayerOneCall) -> Result<String, String> {
+    let body = call.run(ctx)?;
+    Ok(notes(&ctx.workspace(), true, false) + &body)
+}
+
 #[derive(Clone)]
 pub struct Server {
     ctx: Arc<Context>,
@@ -134,34 +217,17 @@ impl Server {
         self.with_notes(body, false)
     }
 
-    /// `entries_every_time` なら、.NET の入口の決め方の見出し行を毎回付ける(`find_references` 用)。
     fn with_notes(&self, body: String, entries_every_time: bool) -> String {
         let first = !self.startup_reported.swap(true, Ordering::Relaxed);
-        let ws = self.ctx.workspace();
-        let mut head = String::new();
-        if first || entries_every_time {
-            for h in &ws.entry_headers {
-                head.push_str(h);
-                head.push('\n');
-            }
-        }
-        if !first {
-            return head + &body;
-        }
-        if let Some(n) = &ws.root_note {
-            head.push_str(n);
-            head.push('\n');
-        }
-        for w in &ws.warnings {
-            let code = if ws.projects.is_empty() {
-                "NO_CSPROJ"
-            } else {
-                "CSPROJ"
-            };
-            head.push_str(&header("WARN", code, &[("note", w.clone())]));
-            head.push('\n');
-        }
-        head + &body
+        notes(&self.ctx.workspace(), first, entries_every_time) + &body
+    }
+
+    async fn layer_one(&self, call: LayerOneCall) -> Result<String, String> {
+        let ctx = self.ctx.clone();
+        let out = tokio::task::spawn_blocking(move || call.run(&ctx))
+            .await
+            .map_err(|e| e.to_string())??;
+        Ok(self.with_startup_notes(out))
     }
 
     #[tool(
@@ -172,17 +238,7 @@ impl Server {
         &self,
         Parameters(p): Parameters<OutlineParams>,
     ) -> Result<String, String> {
-        let opt = OutlineOptions {
-            include_fields: p.include_fields.unwrap_or(true),
-            visibility: VisibilityFilter::parse(p.visibility.as_deref())?,
-            max_depth: p.max_depth.unwrap_or(3),
-            limit: p.limit.unwrap_or(200).max(1),
-        };
-        let ctx = self.ctx.clone();
-        let out = tokio::task::spawn_blocking(move || tools::get_outline(&ctx, &p.path, &opt))
-            .await
-            .map_err(|e| e.to_string())??;
-        Ok(self.with_startup_notes(out))
+        self.layer_one(LayerOneCall::Outline(p)).await
     }
 
     #[tool(
@@ -193,14 +249,7 @@ impl Server {
         &self,
         Parameters(p): Parameters<BodyParams>,
     ) -> Result<String, String> {
-        let ctx = self.ctx.clone();
-        let include = p.include_context.unwrap_or(false);
-        let out = tokio::task::spawn_blocking(move || {
-            tools::get_symbol_body(&ctx, &p.path, &p.anchors, include)
-        })
-        .await
-        .map_err(|e| e.to_string())??;
-        Ok(self.with_startup_notes(out))
+        self.layer_one(LayerOneCall::Body(p)).await
     }
 
     #[tool(
@@ -211,17 +260,7 @@ impl Server {
         &self,
         Parameters(p): Parameters<SearchSymbolsParams>,
     ) -> Result<String, String> {
-        let q = SymbolQuery {
-            query: p.query,
-            kind: KindFilter::parse(p.kind.as_deref())?,
-            path_glob: p.path_glob,
-            limit: p.limit.unwrap_or(50),
-        };
-        let ctx = self.ctx.clone();
-        let out = tokio::task::spawn_blocking(move || search::search_symbols(&ctx, &q))
-            .await
-            .map_err(|e| e.to_string())??;
-        Ok(self.with_startup_notes(out))
+        self.layer_one(LayerOneCall::SearchSymbols(p)).await
     }
 
     #[tool(
@@ -232,18 +271,7 @@ impl Server {
         &self,
         Parameters(p): Parameters<SearchPatternParams>,
     ) -> Result<String, String> {
-        let q = PatternQuery {
-            pattern: p.pattern,
-            path_glob: p.path_glob,
-            case_sensitive: p.case_sensitive.unwrap_or(false),
-            context_lines: p.context_lines.unwrap_or(0),
-            limit: p.limit.unwrap_or(50),
-        };
-        let ctx = self.ctx.clone();
-        let out = tokio::task::spawn_blocking(move || search::search_pattern(&ctx, &q))
-            .await
-            .map_err(|e| e.to_string())??;
-        Ok(self.with_startup_notes(out))
+        self.layer_one(LayerOneCall::SearchPattern(p)).await
     }
 
     #[tool(
