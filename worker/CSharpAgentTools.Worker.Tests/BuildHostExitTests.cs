@@ -71,6 +71,7 @@ public class BuildHostExitTests
     /// <summary>
     /// macOS では、ワーカーを専用のプロセスグループに入れ、そのリーダー(perl)を返す。
     /// 後始末が誤ってグループ全体にシグナルを届かせたときに、テストの実行元や CI のランナーを巻き込まず、リーダーの終了コードで見つけるため。
+    /// 見つけられるのは、launchd と同じセッションで動くとき(CI のランナーなど)だけである。端末から動かすと、誤りがあっても成功しうる。
     /// </summary>
     static Process StartWorker()
     {

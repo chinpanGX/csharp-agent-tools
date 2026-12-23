@@ -59,10 +59,11 @@ internal static class ChildProcesses
     /// </summary>
     static void KillTree(int pid)
     {
-        var children = ChildPids(pid); // 親が終わると launchd の子になり、たどれなくなる
+        int[] children = [];
         try
         {
             using var process = Process.GetProcessById(pid);
+            children = ChildPids(pid); // 親が終わると launchd の子になり、たどれなくなる
             process.Kill();
         }
         catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
