@@ -85,6 +85,43 @@ fn one_session_reads_two_projects() {
     assert!(again.contains("InMain"), "{again}");
 }
 
+/// 開いたあとに csproj が作られたり、下の Unity プロジェクトが変わったりしたら、開き直す。
+#[test]
+fn changes_to_the_project_files_are_noticed() {
+    let s = setup();
+    let mut m = s.start();
+    let one = s.allowed.path().join("one");
+    write(
+        &one,
+        "Assets/C.cs",
+        "class C {\n#if FROM_CSPROJ\n  void OnlyWithSymbol() { }\n#endif\n}\n",
+    );
+    let args = json!({"path":"Assets/C.cs","root":one});
+    let before = m.call("get_outline", args.clone()).unwrap();
+    assert!(!before.contains("OnlyWithSymbol"), "{before}");
+    let csproj = |symbols: &str| {
+        format!(
+            "<Project><PropertyGroup><DefineConstants>{symbols}</DefineConstants></PropertyGroup><ItemGroup><Compile Include=\"Assets\\C.cs\" /></ItemGroup></Project>"
+        )
+    };
+    write(&one, "Assembly-CSharp.csproj", &csproj("FROM_CSPROJ"));
+    let after = m.call("get_outline", args.clone()).unwrap();
+    assert!(after.contains("OnlyWithSymbol"), "{after}");
+    write(&one, "Assembly-CSharp.csproj", &csproj("OTHER"));
+    let again = m.call("get_outline", args).unwrap();
+    assert!(!again.contains("OnlyWithSymbol"), "{again}");
+
+    // 選んだ下のプロジェクトがなくなり、別のものができた
+    let ws = s.allowed.path().join("ws");
+    make_unity(&ws, "a");
+    write(&ws, "a/Assets/X.cs", "class InA { }\n");
+    let args = json!({"path":"Assets/X.cs","root":ws});
+    assert!(m.call("get_outline", args.clone()).unwrap().contains("InA"));
+    std::fs::rename(ws.join("a"), ws.join("b")).unwrap();
+    write(&ws, "b/Assets/X.cs", "class InB { }\n");
+    assert!(m.call("get_outline", args).unwrap().contains("InB"));
+}
+
 #[test]
 fn folders_outside_the_allowed_ones_are_refused() {
     let s = setup();

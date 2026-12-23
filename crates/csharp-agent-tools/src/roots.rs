@@ -27,12 +27,21 @@ pub fn open(
     Ok((guard, workspace))
 }
 
+struct Open {
+    /// 渡されたフォルダの実体パス。
+    folder: PathBuf,
+    /// 選んだルート。
+    root: PathBuf,
+    inputs: Vec<(PathBuf, u64, Option<std::time::SystemTime>)>,
+    ctx: Arc<Context>,
+}
+
 #[derive(Default)]
 pub struct Roots {
     /// `--allow-root` の実体パス。
     allowed: Vec<PathBuf>,
     /// 開いているプロジェクト。最後に使ったものが末尾。
-    open: Mutex<Vec<(PathBuf, Arc<Context>)>>,
+    open: Mutex<Vec<Open>>,
 }
 
 impl Roots {
@@ -72,16 +81,29 @@ impl Roots {
         if !real.is_dir() || !self.allowed.iter().any(|a| is_within(&real, a)) {
             return Err(refused());
         }
+        // 監視していないので、選ぶルートと csproj が変わっていないかを毎回確かめる
+        let choice = workspace::choose_root(&real, false);
+        let inputs = workspace::inputs(&choice.root);
         let mut open_roots = self.open.lock().unwrap_or_else(|e| e.into_inner());
-        let entry = match open_roots.iter().position(|(p, _)| *p == real) {
-            Some(i) => open_roots.remove(i),
+        let known = open_roots
+            .iter()
+            .position(|o| o.folder == real)
+            .map(|i| open_roots.remove(i))
+            .filter(|o| o.root == choice.root && o.inputs == inputs);
+        let entry = match known {
+            Some(o) => o,
             None => {
-                let choice = workspace::choose_root(&real, false);
+                let root = choice.root.clone();
                 let (guard, workspace) = open(choice, None, |_| Vec::new(), true)?;
-                (real, Arc::new(Context::new(guard, workspace)))
+                Open {
+                    folder: real,
+                    root,
+                    inputs,
+                    ctx: Arc::new(Context::new(guard, workspace)),
+                }
             }
         };
-        let ctx = entry.1.clone();
+        let ctx = entry.ctx.clone();
         open_roots.push(entry);
         if open_roots.len() > MAX_OPEN {
             open_roots.remove(0);
@@ -121,7 +143,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
+            .map(|o| o.folder.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, ["p2", "p3", "p0", "p4"]);
         get(1); // 捨てたものも、もう一度読める
