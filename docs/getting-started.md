@@ -12,13 +12,13 @@
 ## インストール
 
 ```sh
-cargo install --locked --git https://github.com/chinpanGX/csharp-mcp csharp-mcp
+cargo install --locked --git https://github.com/chinpanGX/csharp-agent-tools csharp-agent-tools
 ```
 
-`~/.cargo/bin`（Windows では `%USERPROFILE%\.cargo\bin`）に `csharp-mcp` が入ります。rustup で Rust を入れていれば、このフォルダは PATH に入っています。
+`~/.cargo/bin`（Windows では `%USERPROFILE%\.cargo\bin`）に `csharp-agent-tools` が入ります。rustup で Rust を入れていれば、このフォルダは PATH に入っています。
 
 ```sh
-csharp-mcp --version
+csharp-agent-tools --version
 ```
 
 更新するときは、同じコマンドに `--force` を付けて実行します。
@@ -26,10 +26,10 @@ csharp-mcp --version
 ### リポジトリからビルドする場合
 
 ```sh
-git clone https://github.com/chinpanGX/csharp-mcp
-cd csharp-mcp
+git clone https://github.com/chinpanGX/csharp-agent-tools
+cd csharp-agent-tools
 cargo build --release
-# できあがり: target/release/csharp-mcp（Windows では csharp-mcp.exe）
+# できあがり: target/release/csharp-agent-tools（Windows では csharp-agent-tools.exe）
 ```
 
 ## Claude Code に登録する
@@ -38,19 +38,19 @@ Unity プロジェクトのフォルダか、.NET のプロジェクトのフォ
 
 ```sh
 cd /path/to/YourProject
-claude mcp add csharp-mcp -- csharp-mcp
+claude mcp add csharp-agent-tools -- csharp-agent-tools
 ```
 
 `--` より後ろが、サーバーを起動するコマンドです。`--root` を省くと、Claude Code を起動したフォルダが対象になります。別のフォルダを対象にするときは `--root` を付けます。
 
 ```sh
-claude mcp add csharp-mcp -- csharp-mcp --root /path/to/YourProject
+claude mcp add csharp-agent-tools -- csharp-agent-tools --root /path/to/YourProject
 ```
 
 チームで共有したいときは `--scope project` を付けます。Claude Code は、登録をプロジェクト直下の `.mcp.json` に書きます。
 
 ```sh
-claude mcp add --scope project csharp-mcp -- csharp-mcp
+claude mcp add --scope project csharp-agent-tools -- csharp-agent-tools
 ```
 
 `.mcp.json` を直接書く場合は次のとおりです。
@@ -58,8 +58,8 @@ claude mcp add --scope project csharp-mcp -- csharp-mcp
 ```json
 {
   "mcpServers": {
-    "csharp-mcp": {
-      "command": "csharp-mcp",
+    "csharp-agent-tools": {
+      "command": "csharp-agent-tools",
       "args": []
     }
   }
@@ -70,42 +70,42 @@ claude mcp add --scope project csharp-mcp -- csharp-mcp
 
 ### 他の MCP クライアント
 
-標準入出力（stdio）で動く普通の MCP サーバーです。クライアントの設定に、コマンド `csharp-mcp` と必要な引数（`--root` など）を書いてください。
+標準入出力（stdio）で動く普通の MCP サーバーです。クライアントの設定に、コマンド `csharp-agent-tools` と必要な引数（`--root` など）を書いてください。
 
 ## ワーカーを入れる（find_references を使うとき）
 
-`find_references` には、C#（Roslyn）のワーカー `csharp-mcp-worker` が答えます。ワーカーは `cargo install` では入りません。
+`find_references` には、C#（Roslyn）のワーカー `csharp-agent-tools-worker` が答えます。ワーカーは `cargo install` では入りません。
 ワーカーがないと、`find_references` は識別子の一致による近似を返します。そのとき `[STATUS:LOADING_FALLBACK]` を付けます。ほかのツールは、ワーカーなしで使えます。
 
 ワーカーのビルドには .NET 10 SDK が要ります。実行には .NET 10 のランタイムが要ります。ランタイムは SDK に入っています（[ダウンロード](https://dotnet.microsoft.com/download)）。
 
 ```sh
-git clone https://github.com/chinpanGX/csharp-mcp
-cd csharp-mcp
-dotnet publish worker/CSharpMcp.Worker -c Release -o target/worker
-# できあがり: target/worker/csharp-mcp-worker（Windows では csharp-mcp-worker.exe）
+git clone https://github.com/chinpanGX/csharp-agent-tools
+cd csharp-agent-tools
+dotnet publish worker/CSharpAgentTools.Worker -c Release -o target/worker
+# できあがり: target/worker/csharp-agent-tools-worker（Windows では csharp-agent-tools-worker.exe）
 ```
 
 `target/worker` には、実行ファイルのほかに DLL ができます。実行ファイルだけを別の場所に移すと動きません。移すときはフォルダごと移してください。
 
 登録のときに、`--worker` で実行ファイルを指定します（`.dll` は指定できません）。パスは絶対パスで書いてください。相対パスは `--root` からではなく、サーバーを起動したときのカレントフォルダから数えるためです。
-すでに登録してあるときは、まず `claude mcp remove csharp-mcp` で消します。そのあとで登録し直します。
+すでに登録してあるときは、まず `claude mcp remove csharp-agent-tools` で消します。そのあとで登録し直します。
 
 ```sh
 cd /path/to/YourProject
 # macOS
-claude mcp add csharp-mcp -- csharp-mcp --worker /path/to/csharp-mcp/target/worker/csharp-mcp-worker
+claude mcp add csharp-agent-tools -- csharp-agent-tools --worker /path/to/csharp-agent-tools/target/worker/csharp-agent-tools-worker
 # Windows
-claude mcp add csharp-mcp -- csharp-mcp --worker C:/path/to/csharp-mcp/target/worker/csharp-mcp-worker.exe
+claude mcp add csharp-agent-tools -- csharp-agent-tools --worker C:/path/to/csharp-agent-tools/target/worker/csharp-agent-tools-worker.exe
 ```
 
-`--scope project` で `.mcp.json` を共有するときは、`--worker` を書かないでください。人によってパスが違うためです。代わりに、各自が環境変数 `CSHARP_MCP_WORKER` に実行ファイルのパスを入れてください。
+`--scope project` で `.mcp.json` を共有するときは、`--worker` を書かないでください。人によってパスが違うためです。代わりに、各自が環境変数 `CSHARP_AGENT_TOOLS_WORKER` に実行ファイルのパスを入れてください。
 
 サーバーは、ワーカーを次の順に探します。
 
 1. `--worker <PATH>` オプション
-2. 環境変数 `CSHARP_MCP_WORKER`
-3. `csharp-mcp` 本体と同じフォルダの `csharp-mcp-worker`（Windows では `csharp-mcp-worker.exe`）
+2. 環境変数 `CSHARP_AGENT_TOOLS_WORKER`
+3. `csharp-agent-tools` 本体と同じフォルダの `csharp-agent-tools-worker`（Windows では `csharp-agent-tools-worker.exe`）
 
 Unity のプロジェクトでは、ワーカーは Unity が作った `.csproj` を読みます(.NET のプロジェクトは[下](#net-のプロジェクトで使うとき))。`.csproj` がないときは、Unity で次のメニューを実行してください。**Preferences > External Tools > Regenerate project files** です。
 
@@ -150,7 +150,7 @@ Unity のプロジェクトでは、ワーカーは Unity が作った `.csproj`
 | `--read-only` | 書き込みをすべて拒否します |
 | `--allow-write <DIR>` | 既定のほかにも書き込みを許可します。既定は、Unity では `Assets/`、.NET ではルート全体です。複数回指定できます（例: `--allow-write Packages/com.example.mypackage`） |
 | `--no-semantic` | C# ワーカーを起動しません（`find_references` は近似になります）。.NET のプロジェクトで、リポジトリの MSBuild のコードを動かしたくないときにも使います |
-| `--worker <PATH>` | `find_references` に使う C# ワーカーの実行ファイルです。既定は、環境変数 `CSHARP_MCP_WORKER` です。なければ、`csharp-mcp` と同じフォルダの `csharp-mcp-worker` です |
+| `--worker <PATH>` | `find_references` に使う C# ワーカーの実行ファイルです。既定は、環境変数 `CSHARP_AGENT_TOOLS_WORKER` です。なければ、`csharp-agent-tools` と同じフォルダの `csharp-agent-tools-worker` です |
 | `-h`, `--help` | ヘルプ |
 | `-V`, `--version` | バージョン |
 

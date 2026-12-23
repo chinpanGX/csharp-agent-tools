@@ -2,8 +2,8 @@
 
 日付: 2026-12-13
 
-csharp-mcp を Serena の代わりに実務で使うには、機能が足りない。
-Serena 2.1.0 のツールの一覧と比べると、次の 3 つが csharp-mcp にない。
+csharp-agent-tools を Serena の代わりに実務で使うには、機能が足りない。
+Serena 2.1.0 のツールの一覧と比べると、次の 3 つが csharp-agent-tools にない。
 シンボルの名前の変更(`rename_symbol`)、参照がないときだけ消す削除(`safe_delete_symbol`)、コンパイル診断(`get_diagnostics_for_file`)である。
 この 3 つと、新しい .cs ファイルの生成を足す。
 

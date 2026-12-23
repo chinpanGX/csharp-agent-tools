@@ -33,7 +33,7 @@ def sym(t=0.1, files=("a.cs",), more=False, sha="y", chars=100, name="N"):
     return {"name": name, "t": t, "chars": chars, "sha": sha, "files": list(files), "more": more, "head": ""}
 
 
-def result(cold=(), pass1=(), pass2=(), label="x", tool="csharp-mcp", **warm):
+def result(cold=(), pass1=(), pass2=(), label="x", tool="csharp-agent-tools", **warm):
     w = {"first": dict(row(sha="f"), since_start=5.0),
          "pass1": list(pass1), "pass2": list(pass2), "symbols": [sym(t=0.5, sha="a"), sym(sha="b")],
          "edit_seen": waited(), "edit_other_seen": waited(), "script_seen": waited(), "bulk_changed": waited(), "bulk_restored": waited()}
@@ -316,16 +316,16 @@ class Edits(unittest.TestCase):
         after = run.add_compile(before, ["Assets/New 1.cs", "Assets/B.cs"])
         self.assertEqual(re.findall(r'<Compile Include="([^"]+)"', after), ["Assets\\New 1.cs", "Assets\\B.cs", "Assets\\A.cs"])
 
-    def test_csharp_mcp_symbol_answer_lists_files_that_declare_the_exact_name(self):
+    def test_csharp_agent_tools_symbol_answer_lists_files_that_declare_the_exact_name(self):
         t = ("Assets/A.cs:23 | M:N.Inv.Add(int)#4587e5 | public void Add(int id)\n"
              "Assets/A.cs:25 | M:N.Inv.Add<T>(T)#332fd3 | public void Add<T>(T v)\n"
              "Library/PackageCache/x/J.cs:9 | M:J.Add(int)#111111 | void Add(int a)\n"
              "Assets/B.cs:7 | M:N.B.AddAll()#222222 | void AddAll()\n")
-        self.assertEqual(run.symbol_files("csharp-mcp", t, "Add"), (["Assets/A.cs"], False))
+        self.assertEqual(run.symbol_files("csharp-agent-tools", t, "Add"), (["Assets/A.cs"], False))
 
     def test_truncated_symbol_answer_is_an_omission(self):
         t = "Assets/A.cs:23 | M:N.Inv.Add(int)#4587e5 | x\nAssets/B.cs:7 | M:N.B.AddAll()#222222 | y\n... (+3 more items omitted; refine filter or raise limit)\n"
-        self.assertEqual(run.symbol_files("csharp-mcp", t, "Add"), (["Assets/A.cs"], True))
+        self.assertEqual(run.symbol_files("csharp-agent-tools", t, "Add"), (["Assets/A.cs"], True))
 
     def test_write_is_retried_while_another_process_holds_the_file(self):
         calls = []
@@ -386,7 +386,7 @@ class Edits(unittest.TestCase):
         a = result(pass2=[row(err=True, got=()), row(fallback=True, got=()), row()], symbols=[sym(t=None), sym()])
         self.assertEqual(compare.skipped([a])[:2], ({0, 1}, {0}))
 
-    def test_table_prints_for_a_csharp_mcp_baseline(self):
+    def test_table_prints_for_a_csharp_agent_tools_baseline(self):
         import contextlib, io, json, tempfile
         with tempfile.TemporaryDirectory() as d:
             paths = []
@@ -445,8 +445,8 @@ class Tokens(unittest.TestCase):
             def call(self, tool, **args):
                 return "[CALL] a.cs:1 | x", False, 0.1
         q = {"name": "X", "path": "a.cs", "line": 1, "col": 1, "np": "X"}
-        self.assertNotIn("text", run.refs("csharp-mcp", Fake(), q))
-        self.assertEqual(run.refs("csharp-mcp", Fake(), q, keep_text=True)["text"], "[CALL] a.cs:1 | x")
+        self.assertNotIn("text", run.refs("csharp-agent-tools", Fake(), q))
+        self.assertEqual(run.refs("csharp-agent-tools", Fake(), q, keep_text=True)["text"], "[CALL] a.cs:1 | x")
 
     def test_table_shows_tokens_next_to_characters(self):
         r = self.counted()
@@ -477,19 +477,19 @@ class Tokens(unittest.TestCase):
 class Answers(unittest.TestCase):
     """ツールの答えの読み取り"""
 
-    def test_csharp_mcp_references(self):
+    def test_csharp_agent_tools_references(self):
         t = ('[NOTE:UNITY_IMPLICIT_REF symbol=A.speed reason="serialized field"]\n'
              "[WARN:DEGRADED unresolved_refs=3]\n"
              "[DEF] Assets/A.cs:14 | F:N.A.speed#2b7e10 | private float speed;\n"
              "[WRITE] Assets/A.cs:30 | M:N.A.Init()#91aa02 | speed = 1; // [STATUS:LOADING_FALLBACK] in a comment\n"
              "[READ] Assets/B.cs:52 | M:N.B.Move()#a3f91c | var v = speed;\n"
              "... (+14 more items omitted; refine filter or raise limit)\n")
-        self.assertEqual(run.parse_refs("csharp-mcp", t), {"got": {("Assets/A.cs", 30), ("Assets/B.cs", 52)}, "fallback": False,
+        self.assertEqual(run.parse_refs("csharp-agent-tools", t), {"got": {("Assets/A.cs", 30), ("Assets/B.cs", 52)}, "fallback": False,
                                                            "degraded": True, "more": True, "cut": True, "bad": False})
 
-    def test_csharp_mcp_approximation_has_no_references(self):
+    def test_csharp_agent_tools_approximation_has_no_references(self):
         t = "[STATUS:LOADING_FALLBACK layer=1 reason=loading]\nAssets/A.cs:5 | M:A.B()#3c1d2e | speed = 1;\n"
-        r = run.parse_refs("csharp-mcp", t)
+        r = run.parse_refs("csharp-agent-tools", t)
         self.assertEqual((r["got"], r["fallback"]), (set(), True))
 
     def test_serena_references_use_the_marked_line(self):
@@ -667,10 +667,10 @@ class Rewrites(unittest.TestCase):
     def test_mark_keeps_the_line_ending_of_the_declaration(self):
         self.assertEqual(run.marked("void F()\r\n  {\r\n  }"), "void F()\r\n  // BenchRewrite\r\n  {\r\n  }")
 
-    def test_csharp_mcp_declaration_comes_with_its_anchor_and_hash(self):
+    def test_csharp_agent_tools_declaration_comes_with_its_anchor_and_hash(self):
         t = FakeTool(None).call("get_symbol_body")[0]
-        self.assertEqual(run.declaration("csharp-mcp", t), (MEMBER, "M:N.A.F(ref int,int)#abc123", "abc123"))
-        self.assertIsNone(run.declaration("csharp-mcp", "no anchor resolved. F: ambiguous"))
+        self.assertEqual(run.declaration("csharp-agent-tools", t), (MEMBER, "M:N.A.F(ref int,int)#abc123", "abc123"))
+        self.assertIsNone(run.declaration("csharp-agent-tools", "no anchor resolved. F: ambiguous"))
 
     def test_serena_declaration_is_the_body_of_the_only_match(self):
         self.assertEqual(run.declaration("serena", '[{"name_path": "A/F", "body": "void F();"}]'), ("void F();", None, None))
@@ -691,10 +691,10 @@ class Rewrites(unittest.TestCase):
         self.assertEqual(run.edit_check(b"a\nb\n", b"a\nb\n"), (False, False))
         self.assertEqual(run.edit_check(b"a\nb\n", b"a\n// BenchRewrite\n// BenchRewrite\nb\n"), (False, False))
 
-    def test_csharp_mcp_reads_the_member_then_replaces_it_and_the_file_is_put_back(self):
+    def test_csharp_agent_tools_reads_the_member_then_replaces_it_and_the_file_is_put_back(self):
         root = self.project()
         m = FakeTool(root)
-        r = run.rewrite("csharp-mcp", m, self.Q, root)
+        r = run.rewrite("csharp-agent-tools", m, self.Q, root)
         self.assertEqual(m.calls, [
             ("get_symbol_body", {"path": "A.cs", "anchors": ["F"]}),
             ("edit_symbol", {"path": "A.cs", "action": "replace_member", "anchor": "M:N.A.F(ref int,int)#abc123", "expected_hash": "abc123",
@@ -704,7 +704,7 @@ class Rewrites(unittest.TestCase):
 
     def test_call_and_answer_are_both_kept_as_what_the_ai_writes_and_reads(self):
         root = self.project()
-        r = run.rewrite("csharp-mcp", FakeTool(root), self.Q, root)
+        r = run.rewrite("csharp-agent-tools", FakeTool(root), self.Q, root)
         self.assertEqual(r["read"]["text"], '{"path": "A.cs", "anchors": ["F"]}\n' + FakeTool(None).call("get_symbol_body")[0])
         self.assertEqual(r["read"]["chars"], len(r["read"]["text"]))
         self.assertTrue(r["write"]["text"].endswith("\nOK"))
@@ -733,7 +733,7 @@ class Rewrites(unittest.TestCase):
         self.assertEqual(run.rewrite_targets(qs), [{"kind": "M", "np": "A/F"}])
 
     def test_class_search_asks_for_types_only(self):
-        for tool, want in (("csharp-mcp", ("search_symbols", {"query": "A", "limit": 200, "kind": "type"})),
+        for tool, want in (("csharp-agent-tools", ("search_symbols", {"query": "A", "limit": 200, "kind": "type"})),
                            ("serena", ("find_symbol", {"name_path_pattern": "A", "substring_matching": True, "include_kinds": [5, 10, 11, 23]}))):
             m = FakeTool(None, fail=True)
             run.symbol_search(tool, m, "A", types=True)
@@ -801,7 +801,7 @@ class Rewrites(unittest.TestCase):
                 return r
 
         with self.assertRaises(KeyboardInterrupt):
-            run.rewrite("csharp-mcp", Interrupted(root), self.Q, root)
+            run.rewrite("csharp-agent-tools", Interrupted(root), self.Q, root)
         self.assertEqual((root / "A.cs").read_bytes(), SOURCE)
 
     def test_write_that_lands_after_its_time_limit_is_undone_and_counted_as_a_failure(self):
@@ -818,7 +818,7 @@ class Rewrites(unittest.TestCase):
             def close(self):
                 self.late()
 
-        out = run.scenario_rewrite("csharp-mcp", None, [self.Q], root, start=lambda *a: Late(root))
+        out = run.scenario_rewrite("csharp-agent-tools", None, [self.Q], root, start=lambda *a: Late(root))
         self.assertEqual((root / "A.cs").read_bytes(), SOURCE)
         self.assertEqual([(x["ok"], x["exact"]) for x in out], [(False, False)])
 
@@ -829,7 +829,7 @@ class Rewrites(unittest.TestCase):
             def close(self):
                 pass
 
-        out = run.scenario_rewrite("csharp-mcp", None, [self.Q], root, start=lambda *a: Closing(root))
+        out = run.scenario_rewrite("csharp-agent-tools", None, [self.Q], root, start=lambda *a: Closing(root))
         self.assertEqual([(x["ok"], x["exact"]) for x in out], [(True, True)])
 
     def test_kept_counts_use_the_longest_list_when_the_baseline_was_measured_before_these_scenes(self):

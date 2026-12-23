@@ -7,10 +7,10 @@ Unity と .NET のプロジェクトの C# コードを AI が速く・軽く検
 
 ## 構成
 
-- `crates/csharp-mcp`: MCP サーバー本体(Rust)
-- `crates/csharp-mcp-syntax`: `#if` の評価と tree-sitter によるパース(Rust)
+- `crates/csharp-agent-tools`: MCP サーバー本体(Rust)
+- `crates/csharp-agent-tools-syntax`: `#if` の評価と tree-sitter によるパース(Rust)
 - `crates/parse-survey`: 構文エラー率と速度を測る検証ツール(Rust)
-- `worker/CSharpMcp.Worker`: 第2層のワーカー(C# + Roslyn、`csharp-mcp-worker`)。テストは `worker/CSharpMcp.Worker.Tests`
+- `worker/CSharpAgentTools.Worker`: 第2層のワーカー(C# + Roslyn、`csharp-agent-tools-worker`)。テストは `worker/CSharpAgentTools.Worker.Tests`
 - `spikes/RoslynUnityProbe`: Roslyn で Unity の csproj を読む検証ツール(C#)
 - `tests/fixtures/UnityProbeProject`: 検証用の小さな Unity プロジェクト
 - `tests/fixtures/DotnetProbeProject`: 検証用の小さな .NET のプロジェクト(ソリューション、複数ターゲットなど)
@@ -26,9 +26,9 @@ cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 cargo test --all
 dotnet build spikes/RoslynUnityProbe -c Release
-dotnet test worker/CSharpMcp.Worker.Tests -c Release
-dotnet publish worker/CSharpMcp.Worker -c Release -o target/worker
-cargo build -p csharp-mcp && cargo run -p csharp-mcp --example worker_e2e -- target/worker target/debug/csharp-mcp  # Windows では csharp-mcp.exe
+dotnet test worker/CSharpAgentTools.Worker.Tests -c Release
+dotnet publish worker/CSharpAgentTools.Worker -c Release -o target/worker
+cargo build -p csharp-agent-tools && cargo run -p csharp-agent-tools --example worker_e2e -- target/worker target/debug/csharp-agent-tools  # Windows では csharp-agent-tools.exe
 bash tests/hooks/guard-git.test.sh
 python -m unittest discover -s bench -p "test_*.py"
 ```

@@ -6,7 +6,7 @@ Phase 2 では、第2層を作ります。第2層は、C# + Roslyn のワーカ�
 ## 構成
 
 ```text
-Claude Code ──MCP(stdio)── csharp-mcp（Rust）──JSON Lines(stdio)── csharp-mcp-worker（C#）
+Claude Code ──MCP(stdio)── csharp-agent-tools（Rust）──JSON Lines(stdio)── csharp-agent-tools-worker（C#）
                               │ 第1層: tree-sitter            │ 第2層: AdhocWorkspace + Roslyn
                               │ ファイル監視（notify）         │
 ```
@@ -54,8 +54,8 @@ MCP を使わない理由は 2 つです。内部の通信には、初期化の�
 次の順に探します。
 
 1. `--worker <PATH>` オプション
-2. 環境変数 `CSHARP_MCP_WORKER`
-3. `csharp-mcp` 本体と同じフォルダの `csharp-mcp-worker`（Windows では `.exe`）
+2. 環境変数 `CSHARP_AGENT_TOOLS_WORKER`
+3. `csharp-agent-tools` 本体と同じフォルダの `csharp-agent-tools-worker`（Windows では `.exe`）
 
 相対パスは、`--root` ではなく、起動したときのカレントフォルダから数えます。
 指定するのは実行ファイル（`dotnet publish` で作る apphost）です。`.dll` は指定できません。

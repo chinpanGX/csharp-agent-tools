@@ -34,7 +34,7 @@ fn main() {
     }
     let root = root.expect("usage: parse-survey <dir> [--raw] [--define SYM]...");
 
-    let mut parser = csharp_mcp_syntax::new_parser();
+    let mut parser = csharp_agent_tools_syntax::new_parser();
     let mut st = Stats::default();
     let mut samples = Vec::new();
     let started = Instant::now();
@@ -52,7 +52,7 @@ fn main() {
         let tree = if raw {
             parser.parse(&src, None).expect("parse")
         } else {
-            csharp_mcp_syntax::parse(&mut parser, &src, &defines).0
+            csharp_agent_tools_syntax::parse(&mut parser, &src, &defines).0
         };
         st.max_ms = st.max_ms.max(t.elapsed().as_secs_f64() * 1000.0);
         st.files += 1;

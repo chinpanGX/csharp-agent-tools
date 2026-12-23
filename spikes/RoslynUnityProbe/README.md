@@ -17,8 +17,8 @@ Unity が生成した `.csproj` を MSBuild を通さずに XML から読み、R
 2. **このリポジトリを取得する。** 以降のコマンドはリポジトリのルートで実行します。
 
    ```powershell
-   git clone https://github.com/chinpanGX/csharp-mcp.git
-   cd csharp-mcp
+   git clone https://github.com/chinpanGX/csharp-agent-tools.git
+   cd csharp-agent-tools
    ```
 
 3. **Unity 側で .csproj を生成する。** 対象の Unity プロジェクトを開き、
