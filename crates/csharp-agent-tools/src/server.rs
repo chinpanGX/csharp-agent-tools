@@ -1,10 +1,11 @@
 //! MCP サーバー（rmcp）。ツールの引数を受け取り、`tools` を呼んで文字列を返す。
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -12,10 +13,13 @@ use serde::Deserialize;
 use crate::edit::{self, EditAction, EditRequest};
 use crate::format::header;
 use crate::refs;
+use crate::roots::Roots;
 use crate::search::{self, KindFilter, PatternQuery, SymbolQuery};
+use crate::semantic;
 use crate::tools::{self, Context, OutlineOptions, VisibilityFilter};
+use crate::workspace::Workspace;
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 pub struct OutlineParams {
     /// File or folder, relative to the project root (e.g. "Assets/Scripts/Player.cs" or "Assets/Scripts").
     pub path: String,
@@ -27,9 +31,13 @@ pub struct OutlineParams {
     pub max_depth: Option<usize>,
     /// Maximum number of lines (default 200).
     pub limit: Option<usize>,
+    /// Read another project instead: its folder, under one given with --allow-root. path and path_glob are then relative to that project.
+    pub root: Option<String>,
+    /// Read this git commit (hash, branch or tag) instead of the working tree.
+    pub rev: Option<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 pub struct BodyParams {
     /// File relative to the project root.
     pub path: String,
@@ -37,9 +45,13 @@ pub struct BodyParams {
     pub anchors: Vec<String>,
     /// Also return the file's using directives and the fields of the containing type (default false).
     pub include_context: Option<bool>,
+    /// Read another project instead: its folder, under one given with --allow-root. path and path_glob are then relative to that project.
+    pub root: Option<String>,
+    /// Read this git commit (hash, branch or tag) instead of the working tree.
+    pub rev: Option<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 pub struct SearchSymbolsParams {
     /// Symbol name, case-insensitive. Substring match, or wildcards (* and ?). A dotted query such as "Player.Move" matches qualified names.
     pub query: String,
@@ -49,9 +61,13 @@ pub struct SearchSymbolsParams {
     pub path_glob: Option<String>,
     /// Maximum number of results (default 50, max 200).
     pub limit: Option<usize>,
+    /// Read another project instead: its folder, under one given with --allow-root. path and path_glob are then relative to that project.
+    pub root: Option<String>,
+    /// Read this git commit (hash, branch or tag) instead of the working tree.
+    pub rev: Option<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 pub struct SearchPatternParams {
     /// Regular expression (Rust regex syntax), matched line by line.
     pub pattern: String,
@@ -63,6 +79,10 @@ pub struct SearchPatternParams {
     pub context_lines: Option<usize>,
     /// Maximum number of matching lines (default 50, max 200).
     pub limit: Option<usize>,
+    /// Read another project instead: its folder, under one given with --allow-root. path and path_glob are then relative to that project.
+    pub root: Option<String>,
+    /// Read this git commit (hash, branch or tag) instead of the working tree.
+    pub rev: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -101,21 +121,179 @@ pub struct FindReferencesParams {
     pub wait_for_ready_ms: Option<u64>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TypeInfoParams {
+    /// .cs file relative to the project root.
+    pub path: String,
+    /// 1-based line.
+    pub line: usize,
+    /// 1-based column (UTF-16 code units).
+    pub column: usize,
+    /// How long to wait for the semantic layer to finish loading (default 2500, max 30000).
+    pub wait_for_ready_ms: Option<u64>,
+}
+
+fn wait_for_ready(ms: Option<u64>) -> std::time::Duration {
+    std::time::Duration::from_millis(ms.unwrap_or(2500).min(refs::MAX_WAIT_FOR_READY_MS))
+}
+
+/// 第1層のツールの呼び出し。MCP と 1 回だけ実行するコマンドの両方が使う。
+#[derive(Debug, PartialEq, Eq)]
+pub enum LayerOneCall {
+    Outline(OutlineParams),
+    Body(BodyParams),
+    SearchSymbols(SearchSymbolsParams),
+    SearchPattern(SearchPatternParams),
+}
+
+impl LayerOneCall {
+    fn root(&self) -> Option<&str> {
+        match self {
+            Self::Outline(p) => p.root.as_deref(),
+            Self::Body(p) => p.root.as_deref(),
+            Self::SearchSymbols(p) => p.root.as_deref(),
+            Self::SearchPattern(p) => p.root.as_deref(),
+        }
+    }
+
+    fn rev(&self) -> Option<&str> {
+        match self {
+            Self::Outline(p) => p.rev.as_deref(),
+            Self::Body(p) => p.rev.as_deref(),
+            Self::SearchSymbols(p) => p.rev.as_deref(),
+            Self::SearchPattern(p) => p.rev.as_deref(),
+        }
+    }
+
+    pub fn run(self, ctx: &Context) -> Result<String, String> {
+        let Some(rev) = self.rev() else {
+            return self.run_in(ctx);
+        };
+        let ctx = ctx.at_commit(rev)?;
+        let out = self.run_in(&ctx)?;
+        let commit = ctx.commit.as_ref().expect("at_commit sets it");
+        if let Some(e) = commit.failure() {
+            return Err(e);
+        }
+        let note = header(
+            "NOTE",
+            "COMMIT",
+            &[
+                ("sha", commit.tree.sha.clone()),
+                (
+                    "note",
+                    "read from this commit; #if uses the symbols of the current project files, and Library/PackageCache is not included".to_string(),
+                ),
+            ],
+        );
+        Ok(format!("{note}\n{out}"))
+    }
+
+    fn run_in(self, ctx: &Context) -> Result<String, String> {
+        match self {
+            Self::Outline(p) => {
+                let opt = OutlineOptions {
+                    include_fields: p.include_fields.unwrap_or(true),
+                    visibility: VisibilityFilter::parse(p.visibility.as_deref())?,
+                    max_depth: p.max_depth.unwrap_or(3),
+                    limit: p.limit.unwrap_or(200).max(1),
+                };
+                tools::get_outline(ctx, &p.path, &opt)
+            }
+            Self::Body(p) => {
+                tools::get_symbol_body(ctx, &p.path, &p.anchors, p.include_context.unwrap_or(false))
+            }
+            Self::SearchSymbols(p) => {
+                let q = SymbolQuery {
+                    query: p.query,
+                    kind: KindFilter::parse(p.kind.as_deref())?,
+                    path_glob: p.path_glob,
+                    limit: p.limit.unwrap_or(50),
+                };
+                search::search_symbols(ctx, &q)
+            }
+            Self::SearchPattern(p) => {
+                let q = PatternQuery {
+                    pattern: p.pattern,
+                    path_glob: p.path_glob,
+                    case_sensitive: p.case_sensitive.unwrap_or(false),
+                    context_lines: p.context_lines.unwrap_or(0),
+                    limit: p.limit.unwrap_or(50),
+                };
+                search::search_pattern(ctx, &q)
+            }
+        }
+    }
+}
+
+/// 応答の先頭に付ける起動時の注意。`first` は最初の応答か。
+/// `entries_every_time` なら、.NET の入口の決め方の見出し行を毎回付ける(`find_references` 用)。
+fn notes(ws: &Workspace, first: bool, entries_every_time: bool) -> String {
+    let mut head = String::new();
+    if first || entries_every_time {
+        for h in &ws.entry_headers {
+            head.push_str(h);
+            head.push('\n');
+        }
+    }
+    if !first {
+        return head;
+    }
+    if let Some(n) = &ws.root_note {
+        head.push_str(n);
+        head.push('\n');
+    }
+    for w in &ws.warnings {
+        let code = if ws.projects.is_empty() {
+            "NO_CSPROJ"
+        } else {
+            "CSPROJ"
+        };
+        head.push_str(&header("WARN", code, &[("note", w.clone())]));
+        head.push('\n');
+    }
+    head
+}
+
+/// そのプロジェクトの起動時の注意を、最初に成功した応答の先頭に付ける。
+fn with_notes(ctx: &Context, body: String, entries_every_time: bool) -> String {
+    let first = !ctx.notes_reported.swap(true, Ordering::Relaxed);
+    notes(&ctx.workspace(), first, entries_every_time) + &body
+}
+
+/// MCP を通さずに 1 回だけ実行する。答えは、MCP の最初の応答と同じ文字列になる。
+pub fn run_once(ctx: &Context, call: LayerOneCall) -> Result<String, String> {
+    Ok(with_notes(ctx, call.run(ctx)?, false))
+}
+
 #[derive(Clone)]
 pub struct Server {
     ctx: Arc<Context>,
-    /// 起動時の注意を最初の応答で一度だけ出すためのフラグ。
-    startup_reported: Arc<AtomicBool>,
+    roots: Arc<Roots>,
     tool_router: ToolRouter<Self>,
 }
 
 #[tool_router]
 impl Server {
-    pub fn new(ctx: Context) -> Self {
+    pub fn new(ctx: Context, roots: Roots) -> Self {
+        let mut tool_router = Self::tool_router();
+        if ctx.guard.read_only() {
+            // 必ず拒否するツールを見せると、AI が呼んで失敗する往復と、説明を読む分が無駄になる
+            tool_router.remove_route("edit_symbol");
+        }
+        if roots.is_empty() {
+            // 使えない引数の説明を、AI に毎回読ませない
+            for route in tool_router.map.values_mut() {
+                let schema = Arc::make_mut(&mut route.attr.input_schema);
+                if let Some(p) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) {
+                    p.remove("root");
+                }
+            }
+        }
         Self {
             ctx: Arc::new(ctx),
-            startup_reported: Arc::new(AtomicBool::new(false)),
-            tool_router: Self::tool_router(),
+            roots: Arc::new(roots),
+            tool_router,
         }
     }
 
@@ -123,35 +301,17 @@ impl Server {
         self.ctx.clone()
     }
 
-    /// 起動時の警告を、最初に成功した応答の先頭に付ける。
-    fn with_startup_notes(&self, body: String) -> String {
-        self.with_notes(body, false)
-    }
-
-    /// `entries_every_time` なら、.NET の入口の決め方の見出し行を毎回付ける(`find_references` 用)。
-    fn with_notes(&self, body: String, entries_every_time: bool) -> String {
-        let first = !self.startup_reported.swap(true, Ordering::Relaxed);
-        let ws = self.ctx.workspace();
-        let mut head = String::new();
-        if first || entries_every_time {
-            for h in &ws.entry_headers {
-                head.push_str(h);
-                head.push('\n');
-            }
-        }
-        if !first {
-            return head + &body;
-        }
-        for w in &ws.warnings {
-            let code = if ws.projects.is_empty() {
-                "NO_CSPROJ"
-            } else {
-                "CSPROJ"
+    async fn layer_one(&self, call: LayerOneCall) -> Result<String, String> {
+        let (main, roots) = (self.ctx.clone(), self.roots.clone());
+        tokio::task::spawn_blocking(move || {
+            let ctx = match call.root() {
+                Some(root) => roots.get(&main, root)?,
+                None => main,
             };
-            head.push_str(&header("WARN", code, &[("note", w.clone())]));
-            head.push('\n');
-        }
-        head + &body
+            Ok(with_notes(&ctx, call.run(&ctx)?, false))
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     #[tool(
@@ -162,17 +322,7 @@ impl Server {
         &self,
         Parameters(p): Parameters<OutlineParams>,
     ) -> Result<String, String> {
-        let opt = OutlineOptions {
-            include_fields: p.include_fields.unwrap_or(true),
-            visibility: VisibilityFilter::parse(p.visibility.as_deref())?,
-            max_depth: p.max_depth.unwrap_or(3),
-            limit: p.limit.unwrap_or(200).max(1),
-        };
-        let ctx = self.ctx.clone();
-        let out = tokio::task::spawn_blocking(move || tools::get_outline(&ctx, &p.path, &opt))
-            .await
-            .map_err(|e| e.to_string())??;
-        Ok(self.with_startup_notes(out))
+        self.layer_one(LayerOneCall::Outline(p)).await
     }
 
     #[tool(
@@ -183,14 +333,7 @@ impl Server {
         &self,
         Parameters(p): Parameters<BodyParams>,
     ) -> Result<String, String> {
-        let ctx = self.ctx.clone();
-        let include = p.include_context.unwrap_or(false);
-        let out = tokio::task::spawn_blocking(move || {
-            tools::get_symbol_body(&ctx, &p.path, &p.anchors, include)
-        })
-        .await
-        .map_err(|e| e.to_string())??;
-        Ok(self.with_startup_notes(out))
+        self.layer_one(LayerOneCall::Body(p)).await
     }
 
     #[tool(
@@ -201,17 +344,7 @@ impl Server {
         &self,
         Parameters(p): Parameters<SearchSymbolsParams>,
     ) -> Result<String, String> {
-        let q = SymbolQuery {
-            query: p.query,
-            kind: KindFilter::parse(p.kind.as_deref())?,
-            path_glob: p.path_glob,
-            limit: p.limit.unwrap_or(50),
-        };
-        let ctx = self.ctx.clone();
-        let out = tokio::task::spawn_blocking(move || search::search_symbols(&ctx, &q))
-            .await
-            .map_err(|e| e.to_string())??;
-        Ok(self.with_startup_notes(out))
+        self.layer_one(LayerOneCall::SearchSymbols(p)).await
     }
 
     #[tool(
@@ -222,18 +355,7 @@ impl Server {
         &self,
         Parameters(p): Parameters<SearchPatternParams>,
     ) -> Result<String, String> {
-        let q = PatternQuery {
-            pattern: p.pattern,
-            path_glob: p.path_glob,
-            case_sensitive: p.case_sensitive.unwrap_or(false),
-            context_lines: p.context_lines.unwrap_or(0),
-            limit: p.limit.unwrap_or(50),
-        };
-        let ctx = self.ctx.clone();
-        let out = tokio::task::spawn_blocking(move || search::search_pattern(&ctx, &q))
-            .await
-            .map_err(|e| e.to_string())??;
-        Ok(self.with_startup_notes(out))
+        self.layer_one(LayerOneCall::SearchPattern(p)).await
     }
 
     #[tool(
@@ -261,7 +383,7 @@ impl Server {
             w.notify("filesChanged", serde_json::json!({ "paths": [display] }));
             self.ctx.refresh_baseline([abs]);
         }
-        Ok(self.with_startup_notes(out))
+        Ok(with_notes(&self.ctx, out, false))
     }
 
     #[tool(
@@ -279,20 +401,52 @@ impl Server {
             column: p.column,
             kind: refs::RefKind::parse(p.kind.as_deref())?,
             limit: p.limit.unwrap_or(50),
-            wait_for_ready: std::time::Duration::from_millis(
-                p.wait_for_ready_ms
-                    .unwrap_or(2500)
-                    .min(refs::MAX_WAIT_FOR_READY_MS),
-            ),
+            wait_for_ready: wait_for_ready(p.wait_for_ready_ms),
         };
         let out = refs::find_references(self.ctx.clone(), q).await?;
-        Ok(self.with_notes(out, true))
+        Ok(with_notes(&self.ctx, out, true))
+    }
+
+    #[tool(
+        name = "get_type_info",
+        description = "Type of the expression at a position (e.g. what var is) with its base types, and what a name or call there resolves to: full name, declaring type (e.g. System.Linq.Enumerable) and source location or assembly. On ?. or ??, the type of the left side. Semantic layer only: an error, never a guess, when it cannot answer."
+    )]
+    async fn get_type_info(
+        &self,
+        Parameters(p): Parameters<TypeInfoParams>,
+    ) -> Result<String, String> {
+        let q = semantic::TypeQuery {
+            path: p.path,
+            line: p.line,
+            column: p.column,
+            wait_for_ready: wait_for_ready(p.wait_for_ready_ms),
+        };
+        let out = semantic::get_type_info(self.ctx.clone(), q).await?;
+        Ok(with_notes(&self.ctx, out, true))
     }
 }
 
-#[tool_handler(
-    router = self.tool_router,
-    name = "csharp-agent-tools",
-    instructions = "Fast, token-light C# code navigation for Unity and .NET projects. Use search_symbols to find a type or member by name, search_pattern for text such as string literals, get_outline to list the types and members of a file or folder with their anchors (e.g. M:Game.Player.Move(Vector2)#a1b2c3), then get_symbol_body to read only the members you need, and edit_symbol to change one member using its anchor and hash. Use find_references to find callers, writes and implementations of a symbol. Output is one entry per line; lines starting with [WARN:...], [NOTE:...] or [STATUS:...] describe problems or caveats."
-)]
-impl ServerHandler for Server {}
+/// AI に渡す使い方の流れ。
+fn instructions(read_only: bool) -> String {
+    let edit = if read_only {
+        ""
+    } else {
+        ", and edit_symbol to change one member using its anchor and hash"
+    };
+    format!(
+        "Fast, token-light C# code navigation for Unity and .NET projects. Use search_symbols to find a type or member by name, search_pattern for text such as string literals, get_outline to list the types and members of a file or folder with their anchors (e.g. M:Game.Player.Move(Vector2)#a1b2c3), then get_symbol_body to read only the members you need{edit}. Use find_references to find callers, writes and implementations of a symbol, and get_type_info for the type or resolved symbol at a position. Output is one entry per line; lines starting with [WARN:...], [NOTE:...] or [STATUS:...] describe problems or caveats."
+    )
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for Server {
+    // マクロの instructions は固定の文字列しか受け取らないので、自分で組み立てる
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new(
+                "csharp-agent-tools",
+                env!("CARGO_PKG_VERSION"),
+            ))
+            .with_instructions(instructions(self.ctx.guard.read_only()))
+    }
+}

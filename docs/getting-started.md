@@ -45,6 +45,14 @@ claude mcp add csharp-agent-tools -- csharp-agent-tools
 
 `--` より後ろが、サーバーを起動するコマンドです。`--root` を省くと、Claude Code を起動したフォルダが対象になります。別のフォルダを対象にするときは `--root` を付けます。
 
+起動したフォルダが Unity プロジェクトでないときは、下のフォルダを 3 階層まで探します。Unity プロジェクトが 1 つだけ見つかれば、それを対象にします。
+このとき、最初の答えに `[NOTE:ROOT]` が付きます。パスは、選んだプロジェクトからの相対になります。
+次のときは選びません。対象は、起動したフォルダのままです。
+
+- 複数見つかった。候補は警告に出ます
+- 起動したフォルダの直下に、ソリューションか csproj がある
+- `--root` か `--solution` を付けた。起動したフォルダを必ず対象にするときは、`--root .` を付けてください
+
 ```sh
 claude mcp add csharp-agent-tools -- csharp-agent-tools --root /path/to/YourProject
 ```
@@ -148,16 +156,47 @@ Unity のプロジェクトでは、ワーカーは Unity が作った `.csproj`
 
 | オプション | 内容 |
 | :--- | :--- |
-| `--root <DIR>` | 対象の Unity プロジェクト、または .NET のプロジェクトのフォルダ（既定: 現在のフォルダ） |
+| `--root <DIR>` | 対象の Unity プロジェクト、または .NET のプロジェクトのフォルダ（既定: 現在のフォルダ。下に 1 つだけある Unity プロジェクトを選ぶこともあります） |
 | `--solution <PATH>` | Unity: プリプロセッサシンボルを読む `.csproj` です（ルートからの相対パス）。`.sln` を指定すると、その `.sln` と同じフォルダの `.csproj` をすべて読みます（`.sln` の中身は読みません）。省くと、ルート直下の `.csproj` をすべて読みます。1 つもなければ、3 階層下まで探します。.NET: 読み込む `.csproj` / `.sln` / `.slnx` / `.slnf` です |
-| `--read-only` | 書き込みをすべて拒否します |
+| `--read-only` | 書き込みをすべて拒否します。`edit_symbol` はツールの一覧に出ません |
 | `--allow-write <DIR>` | 既定のほかにも書き込みを許可します。既定は、Unity では `Assets/`、.NET ではルート全体です。複数回指定できます（例: `--allow-write Packages/com.example.mypackage`） |
+| `--allow-root <DIR>` | このフォルダの下にある別のプロジェクトを、ツールの `root` 引数で読めるようにします。読み取りだけです。複数回指定できます。相対パスは、サーバーを起動したフォルダから数えます |
 | `--no-semantic` | C# ワーカーを起動しません（`find_references` は近似になります）。.NET のプロジェクトで、リポジトリの MSBuild のコードを動かしたくないときにも使います |
 | `--worker <PATH>` | `find_references` に使う C# ワーカーの実行ファイルです。既定は、環境変数 `CSHARP_AGENT_TOOLS_WORKER` です。なければ、`csharp-agent-tools` と同じフォルダの `csharp-agent-tools-worker` です |
 | `-h`, `--help` | ヘルプ |
 | `-V`, `--version` | バージョン |
 
 ログは標準エラーに出ます。標準出力は MCP の通信専用です。
+
+## 別のフォルダのプロジェクトも読む
+
+設計書のリポジトリから、コードのリポジトリを読むときなどに使います。`--allow-root` で、読んでよいフォルダを決めます。
+
+```sh
+claude mcp add csharp-agent-tools -- csharp-agent-tools --allow-root /path/to/repos
+```
+
+ツールの `root` 引数に、そのフォルダか、下のプロジェクトのフォルダを渡します。あとから作ったフォルダも、起動し直さずに読めます。
+使えるツールと制約は、[ツールリファレンス](tools.md#別のプロジェクトを読むroot)を見てください。
+
+## 1 回だけ実行する
+
+MCP を通さずに、ツールを 1 回だけ実行できます。スクリプトやフックから使えます。
+
+```sh
+csharp-agent-tools outline Assets/Scripts/Player --root /path/to/YourProject
+csharp-agent-tools symbol-body Assets/Scripts/Player.cs Move --root /path/to/YourProject
+csharp-agent-tools search-symbols Player --kind type --root /path/to/YourProject
+csharp-agent-tools search-pattern '\.Sort\(' --path-glob 'Assets/**' --root /path/to/YourProject
+```
+
+- 答えは、同じ引数の MCP のツールの、最初の答えと同じです。標準出力に出します
+- エラーは標準エラー出力に出します
+- 終了コードは、成功なら 0、失敗なら 2 です。何も見つからないときも 0 です
+- C# のワーカーは使いません。.NET のプロジェクトでは、`#if` のシンボルを csproj から推測します
+- `--rev <コミット>` を付けると、git のコミットの内容で答えます
+- `-` で始まる文字列を検索するときは、前に `--` を置きます。オプションは `--` より前に書きます
+- 使える引数は `csharp-agent-tools --help` で確かめてください
 
 ## 使い方の流れ
 

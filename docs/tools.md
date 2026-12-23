@@ -44,6 +44,33 @@ M:Game.Player.Move(Vector2,float)#a3f91c
 
 ---
 
+### 別のプロジェクトを読む(root)
+
+`--allow-root` を付けて起動すると、次の 4 つのツールに `root` 引数が付きます。
+`search_symbols`、`search_pattern`、`get_outline`、`get_symbol_body` です。
+
+- `root` には、許可したフォルダか、その下のプロジェクトのフォルダを渡します。絶対パスで書いてください
+- `path` と `path_glob` は、`root` のプロジェクトからの相対パスになります
+- 渡したフォルダの下に Unity プロジェクトが 1 つだけあれば、それを選びます。選び方は、起動フォルダのときと同じです
+- 許可していないフォルダは拒否します。許可したフォルダの中から外へのリンクも拒否します
+- 読み取りだけです。`edit_symbol` と `find_references` では使えません
+- .NET のプロジェクトでは、`#if` のシンボルを csproj から推測します
+- 開いたままにするプロジェクトは 4 つまでです。それより多いと、次に読むときに解析し直します
+
+### コミットを読む(rev)
+
+次の 4 つのツールは、`rev` 引数を付けると、作業ツリーの代わりに git のコミットの内容で答えます。
+`search_symbols`、`search_pattern`、`get_outline`、`get_symbol_body` です。チェックアウトしていないコミットをレビューするときに使います。
+
+- `rev` には、コミットのハッシュ、ブランチ、タグ、`HEAD~1` などを渡します。範囲(`A..B`)は渡せません
+- 答えの先頭に `[NOTE:COMMIT]` が付きます。`sha` は、読んだコミットのハッシュです
+- `#if` は、今の csproj のシンボルで評価します。そのコミットの csproj は見ません
+- `Library/PackageCache/` は git にないので、検索しません
+- サブモジュールとシンボリックリンクの中は読みません。Git LFS のファイルは、中身の代わりにポインターを読みます
+- ファイルの中身を 1 つでも取り出せなければ、答えを返さずエラーにします。ネットワークからは取得しません
+- `root` と一緒に使えます
+- `git` のコマンドが要ります
+
 ## search_symbols
 
 型・メンバーをプロジェクト全体から名前で探します。
@@ -136,7 +163,7 @@ L10-L120 | T:Game.PlayerController#81b20e | [RequireComponent(typeof(Rigidbody))
 
 ## edit_symbol
 
-メンバー単位でコードを書き換えます。
+メンバー単位でコードを書き換えます。`--read-only` で起動したときは、ツールの一覧に出ません。
 
 | 引数 | 必須 | 内容 |
 | :--- | :--- | :--- |
@@ -213,6 +240,34 @@ OK | hash=f28c90 | file_hash=77a1bc04 | lines=L45-L71
 
 ---
 
+## get_type_info
+
+ある位置の式の型と、名前や呼び出しの解決先を返します。第2層のワーカーが必要です。
+`var` の型、LINQ の呼び出しがどの実装か、`?.` の左側が `UnityEngine.Object` の派生か、などを確かめるときに使います。
+
+| 引数 | 必須 | 内容 |
+| :--- | :--- | :--- |
+| `path` | ○ | .cs ファイル |
+| `line` | ○ | 行(1 始まり) |
+| `column` | ○ | 列(1 始まり、UTF-16 のコード単位)。`find_references` と同じ数え方です |
+| `wait_for_ready_ms` | | 読み込みを待つ時間(既定 2500、最大 30000) |
+
+```
+expression | Where
+type | System.Collections.Generic.IEnumerable<int>
+symbol | Method System.Linq.Enumerable.Where<int>(System.Collections.Generic.IEnumerable<int>, System.Func<int, bool>)
+declared_in | System.Linq.Enumerable
+defined_at | assembly System.Linq
+```
+
+- メソッドの名前の位置では、`type` は呼び出しの結果の型です
+- `?.`、`??`、`??=` の位置では、左側の式の型を返します
+- `base_types` は、型の基底型です。近いものから順に並びます
+- `defined_at` は、ソースならパスと行です。DLL なら、アセンブリの名前です
+- 解決できない名前では、`symbol` が `-` になり、`error` にコンパイラのエラーが出ます
+- 複数のターゲットで答えが違うときは、答えごとに `projects` が付きます
+- 近似はしません。ワーカーがない、読み込み中、時間切れなどのときは、理由を付けてエラーにします
+
 ## 見出し行の一覧
 
 | 見出し | 意味 |
@@ -224,6 +279,8 @@ OK | hash=f28c90 | file_hash=77a1bc04 | lines=L45-L71
 | `[WARN:ENCODING]` | UTF-16 のファイルか、UTF-8 でないファイルです |
 | `[WARN:READ_FAILED]` | ファイルを読めませんでした |
 | `[WARN:ANCHOR_STALE]` / `[WARN:ANCHOR_AMBIGUOUS]` / `[WARN:ANCHOR_NOT_FOUND]` | アンカーが古い / 複数に一致する / 見つからない |
+| `[NOTE:ROOT]` | 起動したフォルダの下にある Unity プロジェクトを、ルートに選びました(`root`)。最初に成功した応答に、1 回だけ付きます |
+| `[NOTE:COMMIT]` | `rev` で指定したコミット(`sha`)の内容で答えました |
 | `[NOTE:PREPROCESSOR]` | 無効な `#if` 分岐があります。その中のシンボルは一覧に出ません |
 | `[NOTE:NO_MATCHES]` | 何も見つかりませんでした |
 | `[NOTE:NO_FILES_MATCHED]` | `path_glob` に一致するファイルがありませんでした |

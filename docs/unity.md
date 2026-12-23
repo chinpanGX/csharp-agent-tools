@@ -79,7 +79,7 @@ claude mcp add csharp-agent-tools -- /Users/you/.cargo/bin/csharp-agent-tools
 | `... unbalanced #if/#endif ...` | `#if` と `#endif` の対応を確かめます |
 | `... is read-only ...` | ファイルをチェックアウトするか、読み取り専用を外します |
 | `path is not in a writable area` | `--allow-write` で書き込みを許可します |
-| `server is running with --read-only` | `--read-only` を外して起動し直します |
+| `edit_symbol` がツールの一覧にない | `--read-only` を外して起動し直します |
 | `refusing to write through a symbolic link` | リンク先の実体のファイルを指定します（ルートの中にある場合） |
 | `edit_symbol only edits .cs files` | .cs 以外は編集できません |
 | `... is not valid UTF-8 ...` | UTF-8 で保存し直します |

@@ -26,6 +26,11 @@ pub struct Context {
     /// .NET: 取りこぼしの安全網の基準(`watch::sweep`)。`mark_load_start` で作る。Unity では None。
     baseline: std::sync::Mutex<Option<crate::watch::Snapshot>>,
     pub cache: FileCache,
+    /// 読むコミット。None なら作業ツリーを読む。
+    pub commit: Option<crate::git::Commit>,
+    commits: std::sync::Arc<crate::git::Commits>,
+    /// 起動時の注意を、最初の応答で一度だけ出すためのフラグ。
+    pub notes_reported: std::sync::atomic::AtomicBool,
     /// 書き込みは 1 つずつ行う（読み込みから置き換えまでを直列にする。仕様 3.3 の単一ライター）。
     pub write_lock: std::sync::Mutex<()>,
     /// 第2層のワーカー。なければ第1層だけで答える。
@@ -54,9 +59,88 @@ impl Context {
             load_sources: Default::default(),
             baseline: Default::default(),
             cache: FileCache::default(),
+            commit: None,
+            commits: Default::default(),
+            notes_reported: Default::default(),
             write_lock: std::sync::Mutex::new(()),
             worker: None,
             recent_writes: Default::default(),
+        }
+    }
+
+    /// 同じプロジェクトを、コミットの内容で読む Context（第1層だけ、読み取り専用）。1 回の要求で使い捨てる。
+    pub fn at_commit(&self, rev: &str) -> Result<Context, String> {
+        let commit = self.commits.open(self.guard.root(), rev)?;
+        let mut ctx = Context::new(self.guard.clone(), Workspace::clone(&self.workspace()));
+        ctx.commit = Some(commit);
+        Ok(ctx)
+    }
+
+    pub(crate) fn is_file(&self, path: &Path) -> bool {
+        match &self.commit {
+            Some(c) => c.tree.file(&self.guard.display(path)).is_some(),
+            None => path.is_file(),
+        }
+    }
+
+    pub(crate) fn is_dir(&self, path: &Path) -> bool {
+        match &self.commit {
+            Some(c) => c.tree.is_dir(&self.guard.display(path)),
+            None => path.is_dir(),
+        }
+    }
+
+    fn read(&self, path: &Path) -> Result<Vec<u8>, String> {
+        let display = self.guard.display(path);
+        match &self.commit {
+            Some(c) => c.read(&display),
+            None => std::fs::read(path).map_err(|e| format!("cannot read {display}: {e}")),
+        }
+    }
+
+    /// `dir` 以下で `accept(ファイル名)` を満たすファイル。除外するフォルダは見ない。
+    pub(crate) fn files_under(
+        &self,
+        dir: &Path,
+        accept: &dyn Fn(&str) -> bool,
+        out: &mut Vec<FileEntry>,
+    ) {
+        let unity = self.workspace().is_unity;
+        let Some(c) = &self.commit else {
+            return collect_files(dir, unity, accept, out);
+        };
+        const VERSION: &str = "ProjectSettings/ProjectVersion.txt";
+        // .NET のルートの中にある Unity のプロジェクトには、`collect_files` と同じく Unity の除外を当てる
+        let nested: Vec<&str> = c
+            .tree
+            .files
+            .iter()
+            .filter_map(|f| f.path.strip_suffix(VERSION))
+            .filter(|p| p.is_empty() || p.ends_with('/'))
+            .filter(|p| c.tree.is_dir(&format!("{p}Assets")))
+            .collect();
+        let base = self.guard.display(dir);
+        for f in &c.tree.files {
+            let path = self.guard.root().join(&f.path);
+            if !base.is_empty() && !crate::paths::is_within(&path, dir) {
+                continue;
+            }
+            let (parents, name) = f.path.rsplit_once('/').unwrap_or(("", &f.path));
+            let mut at = 0;
+            let excluded = parents.split('/').any(|d| {
+                let start = at;
+                at += d.len() + 1;
+                let unity = unity || nested.iter().any(|n| f.path[..start].starts_with(n));
+                // 指定されたフォルダより上は、名前に関係なく見る
+                start >= base.len() && is_excluded_dir(unity, d)
+            });
+            if !excluded && accept(name) {
+                out.push(FileEntry {
+                    path,
+                    len: f.len,
+                    modified: None,
+                });
+            }
         }
     }
 
@@ -214,8 +298,7 @@ pub struct Parsed {
 
 impl Context {
     pub fn parse_file(&self, path: &Path) -> Result<Parsed, String> {
-        let source = std::fs::read(path)
-            .map_err(|e| format!("cannot read {}: {e}", self.guard.display(path)))?;
+        let source = self.read(path)?;
         let encoding = Encoding::detect(&source);
         // シンボルと世代は同じ Workspace から取る(差し替えの途中で、古いシンボルに新しい世代が付かないように)
         let workspace = self.workspace();
@@ -356,12 +439,16 @@ pub struct OutlineOptions {
 
 pub fn get_outline(ctx: &Context, path: &str, opt: &OutlineOptions) -> Result<String, String> {
     let target = ctx.guard.resolve_read(path).map_err(|e| e.to_string())?;
-    let target_is_dir = target.is_dir();
+    let target_is_dir = ctx.is_dir(&target);
     let files = if target_is_dir {
         let mut v = Vec::new();
-        collect_cs_files(&target, ctx.workspace().is_unity, &mut v);
-        v
-    } else if target.is_file() {
+        ctx.files_under(
+            &target,
+            &|name| name.to_ascii_lowercase().ends_with(".cs"),
+            &mut v,
+        );
+        v.into_iter().map(|e| e.path).collect()
+    } else if ctx.is_file(&target) {
         vec![target]
     } else {
         return Err(format!("not found: {path}"));
@@ -472,17 +559,6 @@ fn outline_line(f: &FileSymbols, s: &Symbol) -> String {
             &escape(&decl),
         ])
     )
-}
-
-fn collect_cs_files(dir: &Path, unity: bool, out: &mut Vec<PathBuf>) {
-    let mut entries = Vec::new();
-    collect_files(
-        dir,
-        unity,
-        &|name| name.to_ascii_lowercase().ends_with(".cs"),
-        &mut entries,
-    );
-    out.extend(entries.into_iter().map(|e| e.path));
 }
 
 /// 走査で見つけたファイル。サイズと更新日時は走査のついでに取る
@@ -623,7 +699,7 @@ pub fn get_symbol_body(
         ));
     }
     let target = ctx.guard.resolve_read(path).map_err(|e| e.to_string())?;
-    if !target.is_file() {
+    if !ctx.is_file(&target) {
         return Err(format!("not a file: {path}"));
     }
     let p = ctx.parse_file(&target)?;

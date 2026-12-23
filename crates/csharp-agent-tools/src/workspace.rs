@@ -46,6 +46,8 @@ pub struct Workspace {
     fallback: Arc<HashSet<String>>,
     /// 起動時の注意（最初の応答の見出し行に出す）。
     pub warnings: Vec<String>,
+    /// 起動フォルダの下の Unity プロジェクトをルートに選んだことの見出し行（最初の応答に出す）。
+    pub root_note: Option<String>,
     /// .NET: ワーカーに渡す入口(絶対パス)。Unity では空。
     pub entries: Vec<PathBuf>,
     /// .NET: 入口の決め方の見出し行。
@@ -107,6 +109,114 @@ pub fn is_unity_root(root: &Path) -> bool {
             .join("ProjectSettings")
             .join("ProjectVersion.txt")
             .is_file()
+}
+
+/// 起動フォルダの下で Unity プロジェクトを探す深さ（起動フォルダが 0）。
+const ROOT_SEARCH_DEPTH: usize = 3;
+
+/// `--root` が書かれていないときに決めたルート。
+#[derive(Debug, PartialEq, Eq)]
+pub struct RootChoice {
+    pub root: PathBuf,
+    /// 下の Unity プロジェクトを選んだときの見出し行。
+    pub note: Option<String>,
+    /// 候補が複数あって選べなかったときの注意。
+    pub warning: Option<String>,
+}
+
+impl RootChoice {
+    pub fn keep(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            note: None,
+            warning: None,
+        }
+    }
+}
+
+/// `start` が Unity のルートでなければ、下にある 1 つだけの Unity プロジェクトをルートに選ぶ。
+///
+/// `start` の直下にソリューションか csproj があるときと、`--solution` があるとき(`has_solution`)は選ばない。
+/// .NET のリポジトリが、テストやサンプルの Unity プロジェクトに切り替わるのを防ぐため。
+pub fn choose_root(start: &Path, has_solution: bool) -> RootChoice {
+    let mut choice = RootChoice::keep(start);
+    if has_solution || is_unity_root(start) || has_dotnet_entry(start) {
+        return choice;
+    }
+    let mut found = Vec::new();
+    find_unity_projects(start, ROOT_SEARCH_DEPTH, &mut found);
+    let name = |p: &PathBuf| {
+        p.strip_prefix(start)
+            .unwrap_or(p)
+            .to_string_lossy()
+            .replace('\\', "/")
+    };
+    match found.as_slice() {
+        [] => {}
+        [one] => {
+            choice.note = Some(header(
+                "NOTE",
+                "ROOT",
+                &[
+                    ("root", name(one)),
+                    (
+                        "note",
+                        "the start folder is not a Unity project, so the one found below it is the root; paths are relative to it".to_string(),
+                    ),
+                ],
+            ));
+            choice.root = one.clone();
+        }
+        many => {
+            choice.warning = Some(format!(
+                "{} Unity projects found below the start folder: {}; pass one of them with --root",
+                many.len(),
+                many.iter().map(name).collect::<Vec<_>>().join(", ")
+            ));
+        }
+    }
+    choice
+}
+
+fn has_dotnet_entry(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .any(|e| {
+            Path::new(&e.file_name()).extension().is_some_and(|x| {
+                ["sln", "slnx", "slnf", "csproj"]
+                    .iter()
+                    .any(|k| x.eq_ignore_ascii_case(k))
+            })
+        })
+}
+
+/// `dir` の下の Unity プロジェクト（名前順）。見つけたプロジェクトの中と、リンクの先は探さない。
+fn find_unity_projects(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth == 0 {
+        return;
+    }
+    let mut subdirs: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            !is_excluded_dir(true, &name) && !is_excluded_dir(false, &name)
+        })
+        .map(|e| e.path())
+        .collect();
+    subdirs.sort();
+    for d in subdirs {
+        if is_unity_root(&d) {
+            out.push(d);
+        } else {
+            find_unity_projects(&d, depth - 1, out);
+        }
+    }
 }
 
 /// 走査しないフォルダの名前か。Unity は今までどおり、.NET は bin、obj、node_modules と `.` で始まる名前。
@@ -551,6 +661,93 @@ mod tests {
         )
         .unwrap();
         d
+    }
+
+    /// `rel` を Unity プロジェクトの形にする。
+    fn make_unity(root: &Path, rel: &str) {
+        fs::create_dir_all(root.join(rel).join("Assets")).unwrap();
+        fs::create_dir_all(root.join(rel).join("ProjectSettings")).unwrap();
+        fs::write(
+            root.join(rel).join("ProjectSettings/ProjectVersion.txt"),
+            "m_EditorVersion: 6000.0.0f1",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_single_unity_project_up_to_three_levels_down_becomes_the_root() {
+        for (rel, found) in [
+            ("a", true),
+            ("a/b", true),
+            ("a/b/c", true),
+            ("a/b/c/d", false),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            make_unity(d.path(), rel);
+            let c = choose_root(d.path(), false);
+            let want = if found {
+                d.path().join(rel)
+            } else {
+                d.path().to_path_buf()
+            };
+            assert_eq!(c.root, want, "{rel}");
+            assert_eq!(c.note.is_some(), found, "{rel}");
+            assert_eq!(c.warning, None, "{rel}");
+            if let Some(n) = c.note {
+                assert!(n.starts_with("[NOTE:ROOT ") && n.contains(rel), "{n}");
+            }
+        }
+    }
+
+    #[test]
+    fn excluded_folders_and_the_inside_of_a_unity_project_are_not_candidates() {
+        let d = tempfile::tempdir().unwrap();
+        make_unity(d.path(), "client");
+        for rel in [
+            "client/Packages/Sample",
+            "node_modules/x",
+            "Library/x",
+            "obj/x",
+            "bin/x",
+            ".worktrees/x",
+        ] {
+            make_unity(d.path(), rel);
+        }
+        assert_eq!(choose_root(d.path(), false).root, d.path().join("client"));
+    }
+
+    #[test]
+    fn several_unity_projects_keep_the_start_folder_and_are_listed() {
+        let d = tempfile::tempdir().unwrap();
+        make_unity(d.path(), "b/Game");
+        make_unity(d.path(), "a");
+        let c = choose_root(d.path(), false);
+        assert_eq!((c.root.as_path(), c.note), (d.path(), None));
+        let w = c.warning.unwrap();
+        assert!(w.contains("a, b/Game") && w.contains("--root"), "{w}");
+    }
+
+    #[test]
+    fn the_start_folder_is_kept_when_it_is_a_project_or_a_solution_is_given() {
+        let keeps = |d: &tempfile::TempDir, solution: bool| {
+            let c = choose_root(d.path(), solution);
+            assert_eq!(
+                (c.root.as_path(), c.note, c.warning),
+                (d.path(), None, None)
+            );
+        };
+        for name in ["A.sln", "A.slnx", "A.slnf", "A.csproj"] {
+            let d = tempfile::tempdir().unwrap();
+            make_unity(d.path(), "client");
+            fs::write(d.path().join(name), "").unwrap();
+            keeps(&d, false);
+        }
+        let d = tempfile::tempdir().unwrap();
+        make_unity(d.path(), "client");
+        keeps(&d, true);
+        // Unity のルートで起動したときは、中のプロジェクトを探さない
+        make_unity(d.path(), ".");
+        keeps(&d, false);
     }
 
     #[test]

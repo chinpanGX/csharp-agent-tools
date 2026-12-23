@@ -6,9 +6,12 @@ mod cli;
 mod dotnet;
 mod edit;
 mod format;
+mod git;
 mod paths;
 mod refs;
+mod roots;
 mod search;
+mod semantic;
 mod server;
 mod tools;
 mod watch;
@@ -20,9 +23,33 @@ use std::process::ExitCode;
 use rmcp::ServiceExt;
 
 use crate::cli::Command;
-use crate::paths::PathGuard;
+use crate::roots::Roots;
 use crate::tools::Context;
-use crate::workspace::Workspace;
+
+fn choose_root(root: Option<&std::path::Path>, has_solution: bool) -> workspace::RootChoice {
+    match root {
+        Some(root) => workspace::RootChoice::keep(root),
+        None => workspace::choose_root(std::path::Path::new("."), has_solution),
+    }
+}
+
+/// サブコマンド: ツールを 1 回だけ実行し、答えを標準出力に出す。
+fn run_once(o: cli::Once) -> Result<(), String> {
+    use std::io::Write;
+    let (guard, workspace) = roots::open(
+        choose_root(o.root.as_deref(), o.solution.is_some()),
+        o.solution.as_deref(),
+        |_| vec![],
+        true,
+    )?;
+    let text = server::run_once(&Context::new(guard, workspace), o.call)?;
+    let mut out = std::io::stdout().lock();
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        // `| head` のように、読み手が先に閉じただけ
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        r => r.map_err(|e| format!("cannot write the answer: {e}")),
+    }
+}
 
 /// 第2層のワーカーを探して起動し、読み込みを始めさせる。見つからなければ第1層だけで動く。
 /// `entries` は .NET の入口(ルートからの相対)。Unity では None。
@@ -86,6 +113,15 @@ fn start_worker(
 async fn main() -> ExitCode {
     let opts = match cli::parse(std::env::args().skip(1)) {
         Ok(Command::Run(o)) => o,
+        Ok(Command::Once(o)) => {
+            return match run_once(o) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("csharp-agent-tools: {e}");
+                    ExitCode::from(2)
+                }
+            };
+        }
         Ok(Command::Help) => {
             print!("{}", cli::USAGE);
             return ExitCode::SUCCESS;
@@ -100,19 +136,25 @@ async fn main() -> ExitCode {
         }
     };
 
-    let unity = workspace::is_unity_root(&opts.root);
-    let guard = match PathGuard::new(&opts.root, &opts.write_roots(unity), opts.read_only) {
-        Ok(g) if unity => g,
-        Ok(g) => g.dotnet(),
+    let (guard, workspace) = match roots::open(
+        choose_root(opts.root.as_deref(), opts.solution.is_some()),
+        opts.solution.as_deref(),
+        |unity| opts.write_roots(unity),
+        opts.read_only,
+    ) {
+        Ok(v) => v,
         Err(e) => {
-            eprintln!(
-                "csharp-agent-tools: cannot open root {}: {e}",
-                opts.root.display()
-            );
+            eprintln!("csharp-agent-tools: {e}");
             return ExitCode::from(2);
         }
     };
-    let workspace = Workspace::load(guard.root(), opts.solution.as_deref());
+    let roots = match Roots::new(&opts.allow_root) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("csharp-agent-tools: {e}");
+            return ExitCode::from(2);
+        }
+    };
     eprintln!(
         "csharp-agent-tools {}: root={} unity={} csproj={}",
         env!("CARGO_PKG_VERSION"),
@@ -120,6 +162,9 @@ async fn main() -> ExitCode {
         workspace.is_unity,
         workspace.projects.len()
     );
+    if let Some(n) = &workspace.root_note {
+        eprintln!("csharp-agent-tools: {n}");
+    }
     for e in &workspace.entries {
         eprintln!("csharp-agent-tools: entry: {}", guard.display(e));
     }
@@ -144,7 +189,7 @@ async fn main() -> ExitCode {
         start_worker(&opts, ctx.guard.root(), Some(entries))
     };
     ctx.worker = worker.clone();
-    let server = server::Server::new(ctx);
+    let server = server::Server::new(ctx, roots);
     // ワーカーがあるときだけファイルを監視する（第1層のキャッシュは検索のたびに更新日時で確かめる）。
     let _watch = if worker.is_some() {
         match watch::start(server.context(), watch::DEFAULT_DEBOUNCE) {

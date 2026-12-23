@@ -289,6 +289,16 @@ fn run_dotnet(server: &str, worker: &Path) -> Result<(), String> {
         text.contains("[CALL] App/Derived.cs:7"),
         "call in App/Derived.cs not found",
     )?;
+    let text = text_of(&session.call(
+        "get_type_info",
+        json!({"path":"App/Derived.cs","line":7,"column":20,"wait_for_ready_ms":30000}),
+    )?)?;
+    check(
+        &text,
+        text.contains("symbol | Method App.Derived.Run()")
+            && text.contains("defined_at | App/Derived.cs:5"),
+        "the call in App/Derived.cs was not resolved",
+    )?;
     // 生成ファイル(obj/ の GlobalUsings.g.cs)の参照は外して知らせる
     let text = text_of(&session.call(
         "find_references",

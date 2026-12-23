@@ -122,6 +122,7 @@ public sealed class WorkerServer(TextReader input, TextWriter output)
             {
                 "initialize" => Initialize(parameters),
                 "findReferences" => await FindReferencesAsync(parameters),
+                "inspectExpression" => await InspectExpressionAsync(parameters),
                 _ => throw new RpcException(RpcException.MethodNotFound, $"method not found: {method}"),
             };
             var response = new JsonObject
@@ -275,6 +276,15 @@ public sealed class WorkerServer(TextReader input, TextWriter output)
         // .NET では Rust がファイル先頭からのバイト位置も送る（Shift_JIS などで列がずれないように）
         int? byteOffset = parameters["byteOffset"] is null ? null : GetInt(parameters, "byteOffset");
         return await _host.FindReferencesAsync(path, line, column, kind, _stopping.Token, byteOffset);
+    }
+
+    async Task<object> InspectExpressionAsync(JsonObject parameters)
+    {
+        var path = GetString(parameters, "path")
+            ?? throw new RpcException(RpcException.InvalidParams, "path is required");
+        int? byteOffset = parameters["byteOffset"] is null ? null : GetInt(parameters, "byteOffset");
+        return await _host.InspectExpressionAsync(
+            path, GetInt(parameters, "line"), GetInt(parameters, "column"), _stopping.Token, byteOffset);
     }
 
     static string? GetString(JsonObject obj, string name) =>
