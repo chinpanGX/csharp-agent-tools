@@ -90,6 +90,7 @@ dotnet publish worker/CSharpAgentTools.Worker -c Release -o target/worker
 
 登録のときに、`--worker` で実行ファイルを指定します（`.dll` は指定できません）。パスは絶対パスで書いてください。相対パスは `--root` からではなく、サーバーを起動したときのカレントフォルダから数えるためです。
 すでに登録してあるときは、まず `claude mcp remove csharp-agent-tools` で消します。そのあとで登録し直します。
+古い名前の `csharp-mcp` で登録してあるときは、`claude mcp remove csharp-mcp` で消します。環境変数 `CSHARP_MCP_WORKER` は、`CSHARP_AGENT_TOOLS_WORKER` に変えてください。
 
 ```sh
 cd /path/to/YourProject

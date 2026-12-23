@@ -402,6 +402,20 @@ class Edits(unittest.TestCase):
         self.assertIn("### 出力の一致(変更の前後): main と pr", out.getvalue())
         self.assertIn("- 起動直後: 0 / 1 が同じ文字列", out.getvalue())
 
+    def test_outputs_are_compared_with_a_result_measured_before_the_rename(self):
+        import contextlib, io, json, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            paths = []
+            for label, tool in (("main", "csharp-mcp"), ("pr", "csharp-agent-tools")):
+                r = result(label=label, tool=tool, cold=[row(since_start=1.0)], pass1=[row()], pass2=[row()])
+                r["meta"].update(os="W", machine="x", cores=8, dotnet="10", project_cs=1, csproj=1, symbols=1, tool_version="v", date="d")
+                paths.append(str(pathlib.Path(d) / f"{label}.json"))
+                pathlib.Path(paths[-1]).write_text(json.dumps(r), "utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                compare.main(paths)
+        self.assertIn("### 出力の一致(変更の前後): main と pr", out.getvalue())
+
 
 def fake_count(messages, tools=()):
     """count_tokens の代わり。1 文字 1 トークン、メッセージの枠が 3 トークン、ツール 1 つが名前の長さ + 50 トークン"""
