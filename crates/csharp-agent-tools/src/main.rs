@@ -6,6 +6,7 @@ mod cli;
 mod dotnet;
 mod edit;
 mod format;
+mod git;
 mod paths;
 mod refs;
 mod roots;

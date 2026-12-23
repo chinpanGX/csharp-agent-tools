@@ -32,6 +32,8 @@ pub struct OutlineParams {
     pub limit: Option<usize>,
     /// Read another project instead: its folder, under one given with --allow-root. path and path_glob are then relative to that project.
     pub root: Option<String>,
+    /// Read this git commit (hash, branch or tag) instead of the working tree.
+    pub rev: Option<String>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -44,6 +46,8 @@ pub struct BodyParams {
     pub include_context: Option<bool>,
     /// Read another project instead: its folder, under one given with --allow-root. path and path_glob are then relative to that project.
     pub root: Option<String>,
+    /// Read this git commit (hash, branch or tag) instead of the working tree.
+    pub rev: Option<String>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -58,6 +62,8 @@ pub struct SearchSymbolsParams {
     pub limit: Option<usize>,
     /// Read another project instead: its folder, under one given with --allow-root. path and path_glob are then relative to that project.
     pub root: Option<String>,
+    /// Read this git commit (hash, branch or tag) instead of the working tree.
+    pub rev: Option<String>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -74,6 +80,8 @@ pub struct SearchPatternParams {
     pub limit: Option<usize>,
     /// Read another project instead: its folder, under one given with --allow-root. path and path_glob are then relative to that project.
     pub root: Option<String>,
+    /// Read this git commit (hash, branch or tag) instead of the working tree.
+    pub rev: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -131,7 +139,40 @@ impl LayerOneCall {
         }
     }
 
+    fn rev(&self) -> Option<&str> {
+        match self {
+            Self::Outline(p) => p.rev.as_deref(),
+            Self::Body(p) => p.rev.as_deref(),
+            Self::SearchSymbols(p) => p.rev.as_deref(),
+            Self::SearchPattern(p) => p.rev.as_deref(),
+        }
+    }
+
     pub fn run(self, ctx: &Context) -> Result<String, String> {
+        let Some(rev) = self.rev() else {
+            return self.run_in(ctx);
+        };
+        let ctx = ctx.at_commit(rev)?;
+        let out = self.run_in(&ctx)?;
+        let commit = ctx.commit.as_ref().expect("at_commit sets it");
+        if let Some(e) = commit.failure() {
+            return Err(e);
+        }
+        let note = header(
+            "NOTE",
+            "COMMIT",
+            &[
+                ("sha", commit.tree.sha.clone()),
+                (
+                    "note",
+                    "read from this commit; #if uses the symbols of the current project files, and Library/PackageCache is not included".to_string(),
+                ),
+            ],
+        );
+        Ok(format!("{note}\n{out}"))
+    }
+
+    fn run_in(self, ctx: &Context) -> Result<String, String> {
         match self {
             Self::Outline(p) => {
                 let opt = OutlineOptions {

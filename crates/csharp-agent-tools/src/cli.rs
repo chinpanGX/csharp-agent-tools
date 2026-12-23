@@ -19,6 +19,7 @@ COMMANDS (syntax layer only; --root and --solution also apply):
     symbol-body <FILE> <ANCHOR>...  [--include-context]
     search-symbols <QUERY>       [--kind KIND] [--path-glob GLOB] [--limit N]
     search-pattern <REGEX>       [--path-glob GLOB] [--case-sensitive] [--context-lines N] [--limit N]
+    --rev <COMMIT> reads a git commit instead of the working tree.
     Put -- before an argument that starts with -. Exit code: 0 = done (also when nothing matched),
     2 = error.
 
@@ -81,7 +82,7 @@ const SUBCOMMANDS: &[&str] = &["outline", "symbol-body", "search-symbols", "sear
 
 /// サブコマンドの引数。`name` は `SUBCOMMANDS` のどれか。
 fn parse_once(name: &str, args: impl Iterator<Item = String>) -> Result<Command, String> {
-    let (mut root, mut solution) = (None, None);
+    let (mut root, mut solution, mut rev) = (None, None, None);
     let mut positional = Vec::new();
     let (mut no_fields, mut include_context, mut case_sensitive) = (false, false, false);
     let (mut visibility, mut kind, mut path_glob) = (None, None, None);
@@ -119,6 +120,7 @@ fn parse_once(name: &str, args: impl Iterator<Item = String>) -> Result<Command,
         match (name, key.as_str()) {
             (_, "--root") => root = Some(PathBuf::from(value()?)),
             (_, "--solution") => solution = Some(PathBuf::from(value()?)),
+            (_, "--rev") => rev = Some(value()?),
             ("outline", "--no-fields") if flag => no_fields = true,
             ("outline", "--visibility") => visibility = Some(value()?),
             ("outline", "--max-depth") => max_depth = Some(number(value()?)?),
@@ -147,6 +149,7 @@ fn parse_once(name: &str, args: impl Iterator<Item = String>) -> Result<Command,
     let call = match name {
         "outline" => LayerOneCall::Outline(OutlineParams {
             root: None,
+            rev: rev.clone(),
             path: first,
             include_fields: Some(!no_fields),
             visibility,
@@ -155,12 +158,14 @@ fn parse_once(name: &str, args: impl Iterator<Item = String>) -> Result<Command,
         }),
         "symbol-body" => LayerOneCall::Body(BodyParams {
             root: None,
+            rev: rev.clone(),
             path: first,
             anchors: rest,
             include_context: Some(include_context),
         }),
         "search-symbols" => LayerOneCall::SearchSymbols(SearchSymbolsParams {
             root: None,
+            rev: rev.clone(),
             query: first,
             kind,
             path_glob,
@@ -168,6 +173,7 @@ fn parse_once(name: &str, args: impl Iterator<Item = String>) -> Result<Command,
         }),
         _ => LayerOneCall::SearchPattern(SearchPatternParams {
             root: None,
+            rev: rev.clone(),
             pattern: first,
             path_glob,
             case_sensitive: Some(case_sensitive),

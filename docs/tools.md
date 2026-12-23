@@ -57,6 +57,20 @@ M:Game.Player.Move(Vector2,float)#a3f91c
 - .NET のプロジェクトでは、`#if` のシンボルを csproj から推測します
 - 開いたままにするプロジェクトは 4 つまでです。それより多いと、次に読むときに解析し直します
 
+### コミットを読む(rev)
+
+次の 4 つのツールは、`rev` 引数を付けると、作業ツリーの代わりに git のコミットの内容で答えます。
+`search_symbols`、`search_pattern`、`get_outline`、`get_symbol_body` です。チェックアウトしていないコミットをレビューするときに使います。
+
+- `rev` には、コミットのハッシュ、ブランチ、タグ、`HEAD~1` などを渡します。範囲(`A..B`)は渡せません
+- 答えの先頭に `[NOTE:COMMIT]` が付きます。`sha` は、読んだコミットのハッシュです
+- `#if` は、今の csproj のシンボルで評価します。そのコミットの csproj は見ません
+- `Library/PackageCache/` は git にないので、検索しません
+- サブモジュールとシンボリックリンクの中は読みません。Git LFS のファイルは、中身の代わりにポインターを読みます
+- ファイルの中身を 1 つでも取り出せなければ、答えを返さずエラーにします。ネットワークからは取得しません
+- `root` と一緒に使えます
+- `git` のコマンドが要ります
+
 ## search_symbols
 
 型・メンバーをプロジェクト全体から名前で探します。
@@ -238,6 +252,7 @@ OK | hash=f28c90 | file_hash=77a1bc04 | lines=L45-L71
 | `[WARN:READ_FAILED]` | ファイルを読めませんでした |
 | `[WARN:ANCHOR_STALE]` / `[WARN:ANCHOR_AMBIGUOUS]` / `[WARN:ANCHOR_NOT_FOUND]` | アンカーが古い / 複数に一致する / 見つからない |
 | `[NOTE:ROOT]` | 起動したフォルダの下にある Unity プロジェクトを、ルートに選びました(`root`)。最初に成功した応答に、1 回だけ付きます |
+| `[NOTE:COMMIT]` | `rev` で指定したコミット(`sha`)の内容で答えました |
 | `[NOTE:PREPROCESSOR]` | 無効な `#if` 分岐があります。その中のシンボルは一覧に出ません |
 | `[NOTE:NO_MATCHES]` | 何も見つかりませんでした |
 | `[NOTE:NO_FILES_MATCHED]` | `path_glob` に一致するファイルがありませんでした |

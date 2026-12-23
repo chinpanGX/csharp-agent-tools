@@ -36,7 +36,7 @@ const PACKAGE_CACHE: &str = "Library/PackageCache";
 pub struct CachedFile {
     modified: Option<SystemTime>,
     /// 解析に使ったシンボルの世代。Workspace の世代が変わったら解析し直す。
-    generation: u64,
+    pub(crate) generation: u64,
     len: u64,
     pub display: String,
     pub symbols: FileSymbols,
@@ -53,6 +53,7 @@ pub struct FileCache {
 impl FileCache {
     /// キャッシュから取り出す。なければ、または古ければ解析し直す。
     pub fn get(&self, ctx: &Context, path: &Path) -> Result<Arc<CachedFile>, String> {
+        debug_assert!(ctx.commit.is_none(), "作業ツリーのファイルの更新日時を見る");
         let meta = std::fs::metadata(path)
             .map_err(|e| format!("cannot read {}: {e}", ctx.guard.display(path)))?;
         self.get_with(ctx, path, meta.modified().ok(), meta.len())
@@ -71,6 +72,9 @@ impl FileCache {
         len: u64,
     ) -> Result<Arc<CachedFile>, String> {
         let generation = ctx.workspace().generation;
+        if let Some(c) = &ctx.commit {
+            return Self::get_from_commit(ctx, c, path, generation);
+        }
         if let Some(c) = self.lock().get(path)
             && c.modified == modified
             && c.len == len
@@ -89,6 +93,31 @@ impl FileCache {
             symbols: parsed.symbols,
         });
         self.lock().insert(path.to_path_buf(), entry.clone());
+        Ok(entry)
+    }
+
+    fn get_from_commit(
+        ctx: &Context,
+        commit: &crate::git::Commit,
+        path: &Path,
+        generation: u64,
+    ) -> Result<Arc<CachedFile>, String> {
+        let file = commit
+            .tree
+            .file(&ctx.guard.display(path))
+            .ok_or_else(|| format!("not in the commit: {}", ctx.guard.display(path)))?;
+        if let Some(c) = commit.parsed(file, generation) {
+            return Ok(c);
+        }
+        let parsed = ctx.parse_file(path)?;
+        let entry = Arc::new(CachedFile {
+            generation: parsed.generation,
+            modified: None,
+            len: file.len,
+            display: parsed.display,
+            symbols: parsed.symbols,
+        });
+        commit.remember(file, entry.clone());
         Ok(entry)
     }
 
@@ -123,9 +152,9 @@ impl FileCache {
 fn walk(ctx: &Context, accept: &dyn Fn(&str) -> bool) -> Vec<FileEntry> {
     let unity = ctx.workspace().is_unity;
     let mut files = Vec::new();
-    collect_files(ctx.guard.root(), unity, accept, &mut files);
+    ctx.files_under(ctx.guard.root(), accept, &mut files);
     let cache = ctx.guard.root().join(PACKAGE_CACHE);
-    if unity && cache.is_dir() {
+    if unity && ctx.commit.is_none() && cache.is_dir() {
         collect_files(&cache, unity, accept, &mut files);
     }
     files
@@ -189,7 +218,7 @@ fn normalize_glob(ctx: &Context, raw: &str) -> String {
     }
     let g = g.trim_start_matches("./").trim_end_matches('/').to_string();
     let wild = g.contains(['*', '?', '[', '{']);
-    if !wild && !g.is_empty() && ctx.guard.root().join(&g).is_dir() {
+    if !wild && !g.is_empty() && ctx.is_dir(&ctx.guard.root().join(&g)) {
         format!("{g}/**")
     } else {
         g
@@ -498,7 +527,7 @@ pub fn search_pattern(ctx: &Context, q: &PatternQuery) -> Result<String, String>
     let unity = ctx.workspace().is_unity;
     files.sort_by_cached_key(|f| path_key(unity, &ctx.guard.display(&f.path)));
 
-    let results = par_map(&files, |f| scan_file(f, &re, context, limit));
+    let results = par_map(&files, |f| scan_file(ctx, f, &re, context, limit));
 
     let (mut shown, mut omitted, mut skipped) = (0, 0, 0);
     for (file, scan) in files.iter().zip(results) {
@@ -559,23 +588,38 @@ pub fn search_pattern(ctx: &Context, q: &PatternQuery) -> Result<String, String>
 
 /// ファイルを 1 つ調べる。バイナリと UTF-16 は一致なしとして扱い、大きすぎるファイルは読まない。
 /// 出力行を作るのは最初の `max_shown` 件の一致だけ（件数はすべて数える）。
-fn scan_file(entry: &FileEntry, re: &Regex, context: usize, max_shown: usize) -> Scan {
+fn scan_file(
+    ctx: &Context,
+    entry: &FileEntry,
+    re: &Regex,
+    context: usize,
+    max_shown: usize,
+) -> Scan {
     if entry.len > MAX_FILE_BYTES {
         return Scan::TooLarge;
     }
-    let Ok(mut file) = std::fs::File::open(&entry.path) else {
-        return Scan::NoMatch;
+    let binary = |head: &[u8]| {
+        head.contains(&0) || head.starts_with(&[0xFF, 0xFE]) || head.starts_with(&[0xFE, 0xFF])
     };
-    // 先頭だけ読んでバイナリを見分けてから、残りを読む。
-    let mut bytes = Vec::with_capacity(entry.len as usize);
-    if (&mut file).take(8192).read_to_end(&mut bytes).is_err() {
-        return Scan::NoMatch;
-    }
-    if bytes.contains(&0) || bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
-        return Scan::NoMatch;
-    }
-    if file.take(MAX_FILE_BYTES).read_to_end(&mut bytes).is_err() {
-        return Scan::NoMatch;
+    let mut bytes;
+    if let Some(c) = &ctx.commit {
+        // 読めなかったことは Commit が覚えていて、答え全体がエラーになる
+        bytes = c.read(&ctx.guard.display(&entry.path)).unwrap_or_default();
+        if binary(&bytes[..bytes.len().min(8192)]) {
+            return Scan::NoMatch;
+        }
+    } else {
+        let Ok(mut file) = std::fs::File::open(&entry.path) else {
+            return Scan::NoMatch;
+        };
+        // 先頭だけ読んでバイナリを見分けてから、残りを読む。
+        bytes = Vec::with_capacity(entry.len as usize);
+        if (&mut file).take(8192).read_to_end(&mut bytes).is_err() || binary(&bytes) {
+            return Scan::NoMatch;
+        }
+        if file.take(MAX_FILE_BYTES).read_to_end(&mut bytes).is_err() {
+            return Scan::NoMatch;
+        }
     }
     let text = String::from_utf8_lossy(&bytes);
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
