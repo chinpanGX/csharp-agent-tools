@@ -43,6 +43,14 @@ claude mcp add csharp-agent-tools -- csharp-agent-tools
 
 `--` より後ろが、サーバーを起動するコマンドです。`--root` を省くと、Claude Code を起動したフォルダが対象になります。別のフォルダを対象にするときは `--root` を付けます。
 
+起動したフォルダが Unity プロジェクトでないときは、下のフォルダを 3 階層まで探します。Unity プロジェクトが 1 つだけ見つかれば、それを対象にします。
+このとき、最初の答えに `[NOTE:ROOT]` が付きます。パスは、選んだプロジェクトからの相対になります。
+次のときは選びません。対象は、起動したフォルダのままです。
+
+- 複数見つかった。候補は警告に出ます
+- 起動したフォルダの直下に、ソリューションか csproj がある
+- `--root` か `--solution` を付けた。起動したフォルダを必ず対象にするときは、`--root .` を付けてください
+
 ```sh
 claude mcp add csharp-agent-tools -- csharp-agent-tools --root /path/to/YourProject
 ```
@@ -146,7 +154,7 @@ Unity のプロジェクトでは、ワーカーは Unity が作った `.csproj`
 
 | オプション | 内容 |
 | :--- | :--- |
-| `--root <DIR>` | 対象の Unity プロジェクト、または .NET のプロジェクトのフォルダ（既定: 現在のフォルダ） |
+| `--root <DIR>` | 対象の Unity プロジェクト、または .NET のプロジェクトのフォルダ（既定: 現在のフォルダ。下に 1 つだけある Unity プロジェクトを選ぶこともあります） |
 | `--solution <PATH>` | Unity: プリプロセッサシンボルを読む `.csproj` です（ルートからの相対パス）。`.sln` を指定すると、その `.sln` と同じフォルダの `.csproj` をすべて読みます（`.sln` の中身は読みません）。省くと、ルート直下の `.csproj` をすべて読みます。1 つもなければ、3 階層下まで探します。.NET: 読み込む `.csproj` / `.sln` / `.slnx` / `.slnf` です |
 | `--read-only` | 書き込みをすべて拒否します。`edit_symbol` はツールの一覧に出ません |
 | `--allow-write <DIR>` | 既定のほかにも書き込みを許可します。既定は、Unity では `Assets/`、.NET ではルート全体です。複数回指定できます（例: `--allow-write Packages/com.example.mypackage`） |

@@ -9,7 +9,8 @@ USAGE:
     csharp-agent-tools [OPTIONS]
 
 OPTIONS:
-    --root <DIR>          Project root (default: current directory)
+    --root <DIR>          Project root (default: current directory, or the only Unity project up to
+                          3 folders below it when the current directory has no solution or .csproj)
     --solution <PATH>     .csproj, .sln, .slnx or .slnf to load (relative to root). Unity projects
                           use it for preprocessor symbols only
     --read-only           Reject every write and do not list edit_symbol
@@ -25,7 +26,8 @@ OPTIONS:
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
-    pub root: PathBuf,
+    /// 書かれていなければ None（`workspace::choose_root` で決める）。
+    pub root: Option<PathBuf>,
     pub solution: Option<PathBuf>,
     pub read_only: bool,
     pub allow_write: Vec<PathBuf>,
@@ -51,7 +53,7 @@ impl Options {
 
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String> {
     let mut opts = Options {
-        root: PathBuf::from("."),
+        root: None,
         solution: None,
         read_only: false,
         allow_write: Vec::new(),
@@ -75,7 +77,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
         match key.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
             "-V" | "--version" => return Ok(Command::Version),
-            "--root" => opts.root = PathBuf::from(value("--root")?),
+            "--root" => opts.root = Some(PathBuf::from(value("--root")?)),
             "--solution" => opts.solution = Some(PathBuf::from(value("--solution")?)),
             "--allow-write" => opts
                 .allow_write
@@ -102,7 +104,7 @@ mod tests {
         let Command::Run(o) = parse(args(&[])).unwrap() else {
             panic!()
         };
-        assert_eq!(o.root, PathBuf::from("."));
+        assert_eq!(o.root, None);
         assert!(!o.read_only);
         assert_eq!(o.write_roots(true), vec![PathBuf::from("Assets")]);
         assert_eq!(o.write_roots(false), vec![PathBuf::from(".")]);
@@ -134,7 +136,7 @@ mod tests {
         .unwrap() else {
             panic!()
         };
-        assert_eq!(o.root, PathBuf::from("/p"));
+        assert_eq!(o.root, Some(PathBuf::from("/p")));
         assert_eq!(o.solution, Some(PathBuf::from("Game.sln")));
         assert!(o.read_only);
         assert_eq!(o.write_roots(true).len(), 3);

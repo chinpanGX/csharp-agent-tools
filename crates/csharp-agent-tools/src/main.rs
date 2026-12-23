@@ -100,19 +100,25 @@ async fn main() -> ExitCode {
         }
     };
 
-    let unity = workspace::is_unity_root(&opts.root);
-    let guard = match PathGuard::new(&opts.root, &opts.write_roots(unity), opts.read_only) {
+    let choice = match &opts.root {
+        Some(root) => workspace::RootChoice::keep(root),
+        None => workspace::choose_root(std::path::Path::new("."), opts.solution.is_some()),
+    };
+    let unity = workspace::is_unity_root(&choice.root);
+    let guard = match PathGuard::new(&choice.root, &opts.write_roots(unity), opts.read_only) {
         Ok(g) if unity => g,
         Ok(g) => g.dotnet(),
         Err(e) => {
             eprintln!(
                 "csharp-agent-tools: cannot open root {}: {e}",
-                opts.root.display()
+                choice.root.display()
             );
             return ExitCode::from(2);
         }
     };
-    let workspace = Workspace::load(guard.root(), opts.solution.as_deref());
+    let mut workspace = Workspace::load(guard.root(), opts.solution.as_deref());
+    workspace.warnings.extend(choice.warning);
+    workspace.root_note = choice.note;
     eprintln!(
         "csharp-agent-tools {}: root={} unity={} csproj={}",
         env!("CARGO_PKG_VERSION"),
@@ -120,6 +126,9 @@ async fn main() -> ExitCode {
         workspace.is_unity,
         workspace.projects.len()
     );
+    if let Some(n) = &workspace.root_note {
+        eprintln!("csharp-agent-tools: {n}");
+    }
     for e in &workspace.entries {
         eprintln!("csharp-agent-tools: entry: {}", guard.display(e));
     }

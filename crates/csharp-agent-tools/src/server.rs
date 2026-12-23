@@ -148,6 +148,10 @@ impl Server {
         if !first {
             return head + &body;
         }
+        if let Some(n) = &ws.root_note {
+            head.push_str(n);
+            head.push('\n');
+        }
         for w in &ws.warnings {
             let code = if ws.projects.is_empty() {
                 "NO_CSPROJ"

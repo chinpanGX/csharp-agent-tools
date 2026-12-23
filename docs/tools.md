@@ -224,6 +224,7 @@ OK | hash=f28c90 | file_hash=77a1bc04 | lines=L45-L71
 | `[WARN:ENCODING]` | UTF-16 のファイルか、UTF-8 でないファイルです |
 | `[WARN:READ_FAILED]` | ファイルを読めませんでした |
 | `[WARN:ANCHOR_STALE]` / `[WARN:ANCHOR_AMBIGUOUS]` / `[WARN:ANCHOR_NOT_FOUND]` | アンカーが古い / 複数に一致する / 見つからない |
+| `[NOTE:ROOT]` | 起動したフォルダの下にある Unity プロジェクトを、ルートに選びました(`root`)。最初に成功した応答に、1 回だけ付きます |
 | `[NOTE:PREPROCESSOR]` | 無効な `#if` 分岐があります。その中のシンボルは一覧に出ません |
 | `[NOTE:NO_MATCHES]` | 何も見つかりませんでした |
 | `[NOTE:NO_FILES_MATCHED]` | `path_glob` に一致するファイルがありませんでした |

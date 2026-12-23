@@ -333,3 +333,77 @@ fn read_only_hides_edit_symbol() {
     assert_eq!(tools.as_array().unwrap().len(), 6, "{tools}");
     assert!(instructions.contains("edit_symbol"), "{instructions}");
 }
+
+/// 親フォルダで起動すると、下にある 1 つだけの Unity プロジェクトがルートになる。`--root` を書いたら変えない。
+#[test]
+fn starting_in_a_parent_folder_opens_the_unity_project_below() {
+    let dir = tempfile::tempdir().unwrap();
+    let game = dir.path().join("client/MyGame");
+    std::fs::create_dir_all(game.join("Assets")).unwrap();
+    std::fs::create_dir_all(game.join("ProjectSettings")).unwrap();
+    std::fs::write(
+        game.join("ProjectSettings/ProjectVersion.txt"),
+        "m_EditorVersion: 6000.0.0f1",
+    )
+    .unwrap();
+    std::fs::write(
+        game.join("Assets/Hello.cs"),
+        "class Hello {\n#if UNITY_EDITOR\n    void OnlyInEditor() { }\n#endif\n}\n",
+    )
+    .unwrap();
+
+    let run = |extra: &[&str], path: &str| -> (Vec<Value>, String) {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_csharp-agent-tools"))
+            .current_dir(dir.path())
+            .arg("--no-semantic")
+            .args(extra)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut answers = Vec::new();
+        for v in [
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+                "protocolVersion":"2025-06-18","capabilities":{},
+                "clientInfo":{"name":"test","version":"0"}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+                "name":"get_outline","arguments":{"path":path}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+                "name":"get_outline","arguments":{"path":path}}}),
+        ] {
+            writeln!(stdin, "{v}").unwrap();
+            let mut line = String::new();
+            stdout.read_line(&mut line).unwrap();
+            answers.push(serde_json::from_str(&line).unwrap());
+        }
+        drop(stdin);
+        let out = child.wait_with_output().unwrap();
+        (answers, String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let text = |v: &Value| {
+        v["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+
+    let (answers, log) = run(&[], "Assets/Hello.cs");
+    let first = text(&answers[1]);
+    // csproj がない Unity プロジェクトとして、UNITY_EDITOR を立てて読む
+    assert!(first.contains("OnlyInEditor"), "{first}");
+    assert!(
+        first.contains("[NOTE:ROOT root=\"client/MyGame\""),
+        "{first}"
+    );
+    assert!(!text(&answers[2]).contains("NOTE:ROOT"), "最初の答えだけ");
+    assert!(log.contains("unity=true"), "{log}");
+    assert!(log.contains("[NOTE:ROOT root=\"client/MyGame\""), "{log}");
+
+    let (answers, log) = run(&["--root", "."], "client/MyGame/Assets/Hello.cs");
+    assert_ne!(answers[1]["result"]["isError"], true, "{answers:?}");
+    assert!(!text(&answers[1]).contains("NOTE:ROOT"));
+    assert!(log.contains("unity=false"), "{log}");
+}
