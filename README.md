@@ -23,6 +23,25 @@ Unity と .NET のプロジェクトの C# コードを、AI コーディング�
 
 ## はじめかた
 
+Claude Code では、プラグインの `setup` スキルがビルドと登録を行います。対象のプロジェクトのフォルダで Claude Code を起動します。そのあと、次を 1 行ずつ入力します。
+
+```text
+/plugin marketplace add chinpanGX/csharp-agent-tools
+/plugin install csharp-agent-tools@csharp-agent-tools
+/csharp-agent-tools:setup
+```
+
+更新するときは、先にターミナルでプラグインを更新します。
+
+```sh
+claude plugin marketplace update csharp-agent-tools
+claude plugin update csharp-agent-tools@csharp-agent-tools
+```
+
+そのあと Claude Code を起動し直し、`/csharp-agent-tools:setup` をもう一度実行します。
+
+手で入れるときは、次のとおりです。
+
 ```sh
 # Rust（https://rustup.rs）を入れてから
 cargo install --locked --git https://github.com/chinpanGX/csharp-agent-tools csharp-agent-tools
@@ -64,6 +83,7 @@ claude mcp add csharp-agent-tools -- csharp-agent-tools --worker /path/to/csharp
 | `worker/CSharpAgentTools.Worker` | 第2層: C#（Roslyn）のワーカー。csproj の読み込みと参照検索 |
 | `spikes/RoslynUnityProbe` | 検証ツール（Roslyn で Unity の csproj を読む） |
 | `bench/` | Serena を基準線にしたベンチマーク（[定義と実行のしかた](docs/benchmark.md)） |
+| `plugins/csharp-agent-tools` | Claude Code のプラグイン（`setup` スキル） |
 | `docs/` | 利用者向けドキュメントと検証結果 |
 
 ## 開発
