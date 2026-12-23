@@ -38,12 +38,12 @@ cd "<プロジェクト>" && claude mcp get csharp-mcp           # 古い名前�
 
 当てはまるものだけを、1 回にまとめて尋ねる。「全部任せる」と言われていても尋ねる。
 
-- **.NET のプロジェクトのとき**: このリポジトリを信頼するか。ワーカーは MSBuild の design-time build を行うので、リポジトリの MSBuild のコードが利用者の権限で動く。同じ対象を `local` スコープに `--worker` 付きで登録してあれば尋ねない。
+- **いつも**: このリポジトリを信頼するか。ワーカーを使うと、リポジトリのコードが利用者の権限で動く。.NET では MSBuild の design-time build が動く。Unity では `.csproj` にあるソースジェネレーターの DLL が動く。同じ対象を `local` スコープに `--worker` 付きで登録してあれば尋ねない。
 - **Unity で、今の登録に `--no-semantic` があるとき**: 外してワーカーを使ってよいか。
 - **Rust がない、または古いとき**: rustup で入れて(更新して)よいか。
 - **.NET 10 SDK がないとき**: https://dotnet.microsoft.com/download から入れてよいか。信頼しないリポジトリでは要らない。対象に `global.json` があれば、その版の SDK も要る。
 
-はっきり「信頼する」と答えたとき以外は、信頼しないものとして扱う。信頼しない、または SDK を入れないときは、ワーカーなしで進める。手順 3 の `dotnet publish` を飛ばし、手順 4 で `--worker <パス>` の代わりに `--no-semantic` を付ける。`--no-semantic` なら、リポジトリの MSBuild のコードは動かない。
+はっきり「信頼する」と答えたとき以外は、信頼しないものとして扱う。信頼しない、または SDK を入れないときは、ワーカーなしで進める。手順 3 の `dotnet publish` を飛ばし、手順 4 で `--worker <パス>` の代わりに `--no-semantic` を付ける。`--no-semantic` なら、これらのコードは動かない。
 
 ## 3. ビルドする
 
@@ -68,7 +68,7 @@ cd "<HOME>/.csharp-agent-tools/src" && dotnet publish worker/CSharpAgentTools.Wo
 ```
 
 Rust を入れた直後は、`cargo` が PATH にないことがある。そのときは `<HOME>/.cargo/bin/cargo` を使う。
-初回のビルドは数分かかることがある。Bash のタイムアウトを 600000 ms にする。失敗したら、登録を変えずにエラーを報告して止まる。
+初回のビルドは数分かかることがある。Bash のタイムアウトを 600000 ms にする。失敗したら、登録を変えずにエラーを報告して止まる。信頼しないリポジトリなら、`/mcp` で無効にしたままにするよう伝える。
 
 ## 4. 登録する
 
@@ -91,11 +91,11 @@ claude mcp add csharp-agent-tools -s local -- "<HOME>/.cargo/bin/csharp-agent-to
 - `CSHARP_MCP_WORKER`、`CSHARP_AGENT_TOOLS_WORKER`、前の `--worker`、`--no-semantic` は引き継がない。
 - 対象のフォルダが Claude Code を起動したフォルダと違うときは、`--root "<対象の絶対パス>"` を付ける。
 - `add` が失敗したら、控えた内容で前の登録に戻してから報告する。
-- `csharp-mcp` が `user` か `project` にあるときは、消さずに報告する。
+- `csharp-mcp` が `user` か `project` にあるときは、消さずに報告する。信頼しないリポジトリなら、`/mcp` で `csharp-mcp` を無効にするよう頼む。
 
 ## 5. 確かめる
 
-`Disabled for this project` と出たら、手順 3 で無効にしたためである。失敗ではない。利用者に `/mcp` で有効に戻すよう頼む。
+`Disabled for this project` と出たら、手順 3 で無効にしたためである。失敗ではない。Claude Code を再起動してから `/mcp` で有効に戻すよう、利用者に頼む。再起動の前に戻すと、古い登録で動くことがある。
 
 ```sh
 claude mcp get csharp-agent-tools   # Connected と、登録した引数が出る(ワーカーの動作は分からない)
@@ -110,7 +110,7 @@ claude mcp get csharp-agent-tools   # Connected と、登録した引数が出�
 
 1. 本体の版(`csharp-agent-tools --version`)と、ソースのコミット
 2. 登録の引数。残した `user` / `project` の登録。`--no-semantic` にしたなら、`find_references` が近似になることと、その理由
-3. Claude Code の再起動が要ること。`/mcp` で無効にしていたら、有効に戻すこと
+3. Claude Code の再起動が要ること。`/mcp` で無効にしていたら、再起動のあとで有効に戻すこと
 4. ワーカーを使うときだけ: 再起動のあとに `find_references` を 1 回呼び、`[STATUS:LOADING_FALLBACK]` が付かなければワーカーが動いていること。それまでは「ワーカーの動作は未検証」と書く
 
 `[STATUS:LOADING_FALLBACK]` が付いたままなら、`<HOME>/.csharp-agent-tools/src/docs/unity.md` の `reason` の表で原因を調べる。
