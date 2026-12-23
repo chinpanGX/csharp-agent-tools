@@ -155,9 +155,12 @@ internal static class ExpressionInspector
             .OrderByDescending(d => d.Location.SourceSpan.IntersectsWith(name))
             .FirstOrDefault();
         // 解決できない型は、宣言の側にだけエラーが出る。使う側でも知らせないと、基底型の一覧が欠けたことに気づけない
-        var error = diagnostic is null
-            ? Unresolved(type)
-            : $"{diagnostic.Id}: {diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture)}";
+        var errors = new[]
+        {
+            diagnostic is null ? null : $"{diagnostic.Id}: {diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture)}",
+            Unresolved(type),
+        }.OfType<string>().ToList();
+        var error = errors.Count == 0 ? null : string.Join("; ", errors);
         if (type is IErrorTypeSymbol)
         {
             type = null;
@@ -167,7 +170,7 @@ internal static class ExpressionInspector
             return null;
         }
         var bases = new List<string>();
-        for (var b = type?.BaseType; b is not null; b = b.BaseType)
+        for (var b = BaseOf(type); b is not null; b = BaseOf(b))
         {
             bases.Add(b.ToDisplayString(s_type));
         }
@@ -196,7 +199,7 @@ internal static class ExpressionInspector
     /// <summary>型か基底型に、解決できない型があれば、その説明。</summary>
     static string? Unresolved(ITypeSymbol? type)
     {
-        for (var t = type; t is not null; t = t.BaseType)
+        for (var t = type; t is not null; t = BaseOf(t))
         {
             if (FindUnresolved(t) is { } missing)
             {
@@ -206,6 +209,14 @@ internal static class ExpressionInspector
         }
         return null;
     }
+
+    /// <summary>基底型。型引数なら、制約に書かれたクラス。</summary>
+    static ITypeSymbol? BaseOf(ITypeSymbol? type) =>
+        type is ITypeParameterSymbol parameter
+            ? parameter.ConstraintTypes
+                .Select(c => c is ITypeParameterSymbol ? BaseOf(c) : c.TypeKind is TypeKind.Class or TypeKind.Error ? c : null)
+                .FirstOrDefault(c => c is not null)
+            : type?.BaseType;
 
     static IErrorTypeSymbol? FindUnresolved(ITypeSymbol? type) => type switch
     {

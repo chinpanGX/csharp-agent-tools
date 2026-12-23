@@ -60,6 +60,13 @@ public class ExpressionInspectorTests : IDisposable
             List<Gone> many;
             Lost lost;
             void Take(int n) { }
+            void Generic<T, U>(T item, U derived) where T : UnityEngine.MonoBehaviour where U : T
+            {
+                Lost unset;
+                var i = item;
+                var d = derived;
+                var s = unset;
+            }
             void Run()
             {
                 make();
@@ -123,6 +130,19 @@ public class ExpressionInspectorTests : IDisposable
         Assert.Contains("'Gone'", (await InCases("g = gone")).Error);
         Assert.Contains("'Gone'", (await InCases("m = many")).Error);
         Assert.Contains("'MissingBase'", (await InCases("l = lost")).Error);
+        // ほかのエラーがあっても、基底型が欠けたことを知らせる
+        var (line, column) = _p.Locate(CasesPath, "unset;", 2);
+        var unset = Assert.Single((await _host.InspectExpressionAsync(CasesPath, line, column, CancellationToken.None)).Answers);
+        Assert.Contains("CS0165", unset.Error);
+        Assert.Contains("'MissingBase'", unset.Error);
+    }
+
+    [Fact]
+    public async Task TypeParameterGivesTheBasesOfItsConstraint()
+    {
+        string[] bases = ["UnityEngine.MonoBehaviour", "UnityEngine.Behaviour", "UnityEngine.Component", "UnityEngine.Object", "object"];
+        Assert.Equal(bases, (await InCases("i = item")).BaseTypes);
+        Assert.Equal(bases, (await InCases("d = derived")).BaseTypes);
     }
 
     [Fact]

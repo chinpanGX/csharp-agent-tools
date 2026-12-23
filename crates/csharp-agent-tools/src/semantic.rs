@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::format::{Response, escape, header, row};
 use crate::refs::byte_of;
-use crate::tools::Context;
+use crate::tools::{Context, Encoding};
 use crate::worker::{WorkerError, WorkerState};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -142,6 +142,11 @@ pub async fn get_type_info(ctx: Arc<Context>, q: TypeQuery) -> Result<String, St
         crate::watch::sweep(&c);
         let file = c.guard.resolve_read(&path).map_err(|e| e.to_string())?;
         let source = std::fs::read(&file).map_err(|e| format!("cannot read {path}: {e}"))?;
+        if Encoding::detect(&source) == Encoding::Utf16 {
+            return Err(format!(
+                "{path} is UTF-16; save it as UTF-8 to use this tool"
+            ));
+        }
         let byte = byte_of(&source, line, column)?;
         let display = c.guard.display(&file);
         // byteOffset があると、ワーカーは本文がディスクと同じかを確かめる(監視の通知は保存より遅れる)
@@ -289,6 +294,16 @@ mod tests {
             let e = get_type_info(Arc::new(ctx), query()).await.unwrap_err();
             assert!(e.contains(reason), "{reason}: {e}");
         }
+        // UTF-16 のファイルは、位置を数えられない
+        let (d, ctx) = sample();
+        std::fs::write(d.path().join("Assets/Player.cs"), b"\xFF\xFEc\0\n\0").unwrap();
+        let q = TypeQuery {
+            line: 1,
+            column: 1,
+            ..query()
+        };
+        let e = get_type_info(Arc::new(ctx), q).await.unwrap_err();
+        assert!(e.contains("UTF-16"), "{e}");
         for (line, column) in [(0, 1), (1, 0), (999, 1), (7, 999)] {
             let (_d, ctx) = sample();
             let q = TypeQuery {
