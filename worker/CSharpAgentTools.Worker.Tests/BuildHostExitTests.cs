@@ -10,8 +10,12 @@ namespace CSharpAgentTools.Worker.Tests;
 public class BuildHostExitTests
 {
     [Fact]
-    public Task BuildHostEndsWhenTheInputOfTheWorkerCloses() =>
-        AssertTheTargetEndsAfter(worker => worker.StandardInput.Close());
+    public async Task BuildHostEndsWhenTheInputOfTheWorkerCloses()
+    {
+        var exitCode = await AssertTheTargetEndsAfter(worker => worker.StandardInput.Close());
+        // macOS では、後始末がプロセスグループの全員に SIGHUP を届かせると、グループのリーダーが落ちて 0 以外になる
+        Assert.Equal(0, exitCode);
+    }
 
     /// <summary>Rust は、時間内に終わらないワーカーを強制終了する。強制終了で後始末できるのは Windows だけ(Job Object)。</summary>
     [Fact]
@@ -24,7 +28,7 @@ public class BuildHostExitTests
         await AssertTheTargetEndsAfter(worker => worker.Kill());
     }
 
-    static async Task AssertTheTargetEndsAfter(Action<Process> stop)
+    static async Task<int> AssertTheTargetEndsAfter(Action<Process> stop)
     {
         using var p = DotnetProbe.Create(restore: false);
         p.WriteHangingProject();
@@ -61,16 +65,27 @@ public class BuildHostExitTests
             await Task.Delay(200);
         }
         Assert.True(target.HasExited, $"process {target.Id} started by the design-time build is still running after the worker ended");
+        return worker.ExitCode;
     }
 
+    /// <summary>
+    /// macOS では、ワーカーを専用のプロセスグループに入れ、そのリーダー(perl)を返す。
+    /// 後始末が誤ってグループ全体にシグナルを届かせたときに、テストの実行元や CI のランナーを巻き込まず、リーダーの終了コードで見つけるため。
+    /// </summary>
     static Process StartWorker()
     {
-        var start = new ProcessStartInfo("dotnet")
+        var start = new ProcessStartInfo(OperatingSystem.IsMacOS() ? "perl" : "dotnet")
         {
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
+        if (OperatingSystem.IsMacOS())
+        {
+            start.ArgumentList.Add("-e");
+            start.ArgumentList.Add("setpgrp(0, 0); my $pid = fork; if (!$pid) { exec @ARGV; exit 127 } waitpid($pid, 0); exit($? ? 1 : 0)");
+            start.ArgumentList.Add("dotnet");
+        }
         start.ArgumentList.Add("exec");
         start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "csharp-agent-tools-worker.dll"));
         var worker = Process.Start(start)!;
