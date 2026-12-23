@@ -175,17 +175,15 @@ impl LayerOneCall {
         if let Some(e) = commit.failure() {
             return Err(e);
         }
-        let note = header(
-            "NOTE",
-            "COMMIT",
-            &[
-                ("sha", commit.tree.sha.clone()),
-                (
-                    "note",
-                    "read from this commit; #if uses the symbols of the current project files, and Library/PackageCache is not included".to_string(),
-                ),
-            ],
-        );
+        let mut fields = vec![("sha", commit.tree.sha.clone())];
+        if commit.tree.submodules > 0 {
+            fields.push(("submodules_not_read", commit.tree.submodules.to_string()));
+        }
+        fields.push((
+            "note",
+            "read from this commit; #if uses the symbols of the current project files, and Library/PackageCache is not included".to_string(),
+        ));
+        let note = header("NOTE", "COMMIT", &fields);
         Ok(format!("{note}\n{out}"))
     }
 

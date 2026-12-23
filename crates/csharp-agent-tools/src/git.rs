@@ -28,9 +28,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 fn command(dir: &Path) -> Command {
     let mut c = Command::new("git");
     c.current_dir(dir)
-        // 部分クローンで、ないオブジェクトを取りに行かせない（古い git は protocol.allow で止める）
+        // 部分クローンで、ないオブジェクトを取りに行かせない（古い git は下の GIT_ALLOW_PROTOCOL で止める）
         .env("GIT_NO_LAZY_FETCH", "1")
-        .args(["-c", "protocol.allow=never"])
+        // リポジトリの設定の protocol.<名前>.allow より優先される。ext:: は設定に書かれたコマンドを動かす
+        .env("GIT_ALLOW_PROTOCOL", "")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .arg("--no-replace-objects");
@@ -155,6 +156,8 @@ pub struct Tree {
     pub sha: String,
     /// パスの順。
     pub files: Vec<TreeFile>,
+    /// 読まないサブモジュールの数。
+    pub submodules: usize,
     by_path: HashMap<String, usize>,
     dirs: HashSet<String>,
 }
@@ -172,7 +175,13 @@ impl Tree {
     fn load(dir: &Path, sha: &str) -> Result<Self, String> {
         // フォルダの中で動かすと、そのフォルダからの相対パスで、その下だけを出す
         let out = run(dir, &["ls-tree", "-r", "-z", "-l", sha])?;
+        if out.is_empty() {
+            return Err(format!(
+                "commit {sha} has no files in this project's folder (it may be ignored by git, or in another place in that commit)"
+            ));
+        }
         let mut files = Vec::new();
+        let mut submodules = 0;
         for entry in out.split(|&b| b == 0).filter(|e| !e.is_empty()) {
             let entry = String::from_utf8_lossy(entry);
             let parsed = entry.split_once('\t').and_then(|(meta, path)| {
@@ -184,6 +193,7 @@ impl Tree {
             };
             // シンボリックリンク（120000）とサブモジュール（160000）は読まない
             if !mode.starts_with("100") {
+                submodules += usize::from(mode == "160000");
                 continue;
             }
             files.push(TreeFile {
@@ -215,6 +225,7 @@ impl Tree {
         Ok(Self {
             sha: sha.to_string(),
             files,
+            submodules,
             by_path,
             dirs,
         })
@@ -297,14 +308,15 @@ pub struct Commit {
 
 impl Commit {
     pub fn read(&self, path: &str) -> Result<Vec<u8>, String> {
-        let file = self
-            .tree
+        self.tree
             .file(path)
-            .ok_or_else(|| format!("not in the commit: {path}"))?;
-        // 1 つでも読めなければ、呼び出し側が欠けた答えを返さないように覚えておく
-        self.read_blob(&file.oid).inspect_err(|e| {
-            lock(&self.failed).get_or_insert_with(|| format!("cannot read {path}: {e}"));
-        })
+            .ok_or_else(|| "not in the commit".to_string())
+            .and_then(|file| self.read_blob(&file.oid))
+            .map_err(|e| format!("cannot read {path}: {e}"))
+            // 1 つでも読めなければ、呼び出し側が欠けた答えを返さないように覚えておく
+            .inspect_err(|e| {
+                lock(&self.failed).get_or_insert_with(|| e.clone());
+            })
     }
 
     pub fn failure(&self) -> Option<String> {
@@ -368,6 +380,50 @@ mod tests {
     use super::*;
     use crate::refs::tests::{fake_worker, ready, sample};
     use crate::server::{LayerOneCall, OutlineParams};
+
+    /// `GIT_NO_LAZY_FETCH` を知らない古い git でも、リポジトリの設定に書かれたコマンドを動かさない。
+    #[test]
+    fn a_missing_object_never_runs_a_command_from_the_repository_settings() {
+        let (d, _ctx) = sample();
+        let dir = d.path();
+        for args in [
+            &["init", "-q"][..],
+            &["add", "-A"],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "1",
+            ],
+            &["config", "core.repositoryformatversion", "1"],
+            &["config", "extensions.partialClone", "origin"],
+            &["config", "remote.origin.promisor", "true"],
+            &["config", "remote.origin.url", "ext::sh -c touch% ran"],
+            &["config", "protocol.ext.allow", "always"],
+        ] {
+            run(dir, args).unwrap();
+        }
+        let oid = run(dir, &["rev-parse", "HEAD:Assets/Player.cs"]).unwrap();
+        let oid = String::from_utf8(oid).unwrap();
+        let object = dir
+            .join(".git/objects")
+            .join(&oid[..2])
+            .join(oid[2..].trim());
+        // Windows では、読み取り専用のファイルを消せない
+        std::fs::rename(object, dir.join("moved")).unwrap();
+        let out = command(dir)
+            .env("GIT_NO_LAZY_FETCH", "0")
+            .args(["cat-file", "-p", oid.trim()])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(!dir.join("ran").exists(), "{out:?}");
+    }
 
     /// ワーカーは作業ツリーの本文を持つ。コミットの本文を送ると、作業ツリーの答えが変わってしまう。
     #[tokio::test]
