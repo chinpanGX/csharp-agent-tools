@@ -12,7 +12,7 @@ OPTIONS:
     --root <DIR>          Project root (default: current directory)
     --solution <PATH>     .csproj, .sln, .slnx or .slnf to load (relative to root). Unity projects
                           use it for preprocessor symbols only
-    --read-only           Reject every write
+    --read-only           Reject every write and do not list edit_symbol
     --allow-write <DIR>   Also allow writes under DIR (repeatable; default writable area is Assets/
                           in Unity projects and the whole root in .NET projects)
     --no-semantic         Do not start the C# worker (syntax layer only). In .NET projects the

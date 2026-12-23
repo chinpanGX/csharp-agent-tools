@@ -252,3 +252,84 @@ fn dotnet_root_warns_that_msbuild_runs_and_reports_how_the_entry_was_chosen() {
     );
     assert!(stderr.contains("cannot start worker"), "{stderr}");
 }
+
+/// `--read-only` では、使えない `edit_symbol` を一覧と使い方の流れに出さない。ほかの 5 つは残る。
+#[test]
+fn read_only_hides_edit_symbol() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("Assets")).unwrap();
+    std::fs::write(dir.path().join("Assets/Hello.cs"), "class Hello { }\n").unwrap();
+
+    let run = |extra: &[&str]| -> (String, Value, Value) {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_csharp-agent-tools"))
+            .env_remove("CSHARP_AGENT_TOOLS_WORKER")
+            .arg("--root")
+            .arg(dir.path())
+            .args(extra)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut call = |v: Value| -> Value {
+            writeln!(stdin, "{v}").unwrap();
+            stdin.flush().unwrap();
+            let mut line = String::new();
+            stdout.read_line(&mut line).unwrap();
+            serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line}"))
+        };
+        let init = call(
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+            "protocolVersion":"2025-06-18","capabilities":{},
+            "clientInfo":{"name":"test","version":"0"}}}),
+        );
+        let list = call(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+        let edit = call(
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+            "name":"edit_symbol","arguments":{"path":"Assets/Hello.cs","action":"delete_member","anchor":"Hello"}}}),
+        );
+        drop(stdin);
+        child.wait().unwrap();
+        let instructions = init["result"]["instructions"].as_str().unwrap().to_string();
+        (instructions, list["result"]["tools"].clone(), edit)
+    };
+
+    let (instructions, tools, edit) = run(&["--read-only"]);
+    let mut names: Vec<&str> = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "find_references",
+            "get_outline",
+            "get_symbol_body",
+            "search_pattern",
+            "search_symbols"
+        ]
+    );
+    // ほかのツールの説明からも案内しない
+    assert!(!tools.to_string().contains("edit_symbol"), "{tools}");
+    assert!(!instructions.contains("edit_symbol"), "{instructions}");
+    for name in names {
+        assert!(instructions.contains(name), "{name}: {instructions}");
+    }
+    assert!(
+        edit.get("error").is_some() || edit["result"]["isError"] == true,
+        "{edit}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("Assets/Hello.cs")).unwrap(),
+        "class Hello { }\n"
+    );
+
+    let (instructions, tools, _) = run(&[]);
+    assert_eq!(tools.as_array().unwrap().len(), 6, "{tools}");
+    assert!(instructions.contains("edit_symbol"), "{instructions}");
+}

@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -112,10 +113,15 @@ pub struct Server {
 #[tool_router]
 impl Server {
     pub fn new(ctx: Context) -> Self {
+        let mut tool_router = Self::tool_router();
+        if ctx.guard.read_only() {
+            // 必ず拒否するツールを見せると、AI が呼んで失敗する往復と、説明を読む分が無駄になる
+            tool_router.remove_route("edit_symbol");
+        }
         Self {
             ctx: Arc::new(ctx),
             startup_reported: Arc::new(AtomicBool::new(false)),
-            tool_router: Self::tool_router(),
+            tool_router,
         }
     }
 
@@ -290,9 +296,27 @@ impl Server {
     }
 }
 
-#[tool_handler(
-    router = self.tool_router,
-    name = "csharp-agent-tools",
-    instructions = "Fast, token-light C# code navigation for Unity and .NET projects. Use search_symbols to find a type or member by name, search_pattern for text such as string literals, get_outline to list the types and members of a file or folder with their anchors (e.g. M:Game.Player.Move(Vector2)#a1b2c3), then get_symbol_body to read only the members you need, and edit_symbol to change one member using its anchor and hash. Use find_references to find callers, writes and implementations of a symbol. Output is one entry per line; lines starting with [WARN:...], [NOTE:...] or [STATUS:...] describe problems or caveats."
-)]
-impl ServerHandler for Server {}
+/// AI に渡す使い方の流れ。
+fn instructions(read_only: bool) -> String {
+    let edit = if read_only {
+        ""
+    } else {
+        ", and edit_symbol to change one member using its anchor and hash"
+    };
+    format!(
+        "Fast, token-light C# code navigation for Unity and .NET projects. Use search_symbols to find a type or member by name, search_pattern for text such as string literals, get_outline to list the types and members of a file or folder with their anchors (e.g. M:Game.Player.Move(Vector2)#a1b2c3), then get_symbol_body to read only the members you need{edit}. Use find_references to find callers, writes and implementations of a symbol. Output is one entry per line; lines starting with [WARN:...], [NOTE:...] or [STATUS:...] describe problems or caveats."
+    )
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for Server {
+    // マクロの instructions は固定の文字列しか受け取らないので、自分で組み立てる
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new(
+                "csharp-agent-tools",
+                env!("CARGO_PKG_VERSION"),
+            ))
+            .with_instructions(instructions(self.ctx.guard.read_only()))
+    }
+}

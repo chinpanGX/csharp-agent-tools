@@ -148,7 +148,7 @@ Unity のプロジェクトでは、ワーカーは Unity が作った `.csproj`
 | :--- | :--- |
 | `--root <DIR>` | 対象の Unity プロジェクト、または .NET のプロジェクトのフォルダ（既定: 現在のフォルダ） |
 | `--solution <PATH>` | Unity: プリプロセッサシンボルを読む `.csproj` です（ルートからの相対パス）。`.sln` を指定すると、その `.sln` と同じフォルダの `.csproj` をすべて読みます（`.sln` の中身は読みません）。省くと、ルート直下の `.csproj` をすべて読みます。1 つもなければ、3 階層下まで探します。.NET: 読み込む `.csproj` / `.sln` / `.slnx` / `.slnf` です |
-| `--read-only` | 書き込みをすべて拒否します |
+| `--read-only` | 書き込みをすべて拒否します。`edit_symbol` はツールの一覧に出ません |
 | `--allow-write <DIR>` | 既定のほかにも書き込みを許可します。既定は、Unity では `Assets/`、.NET ではルート全体です。複数回指定できます（例: `--allow-write Packages/com.example.mypackage`） |
 | `--no-semantic` | C# ワーカーを起動しません（`find_references` は近似になります）。.NET のプロジェクトで、リポジトリの MSBuild のコードを動かしたくないときにも使います |
 | `--worker <PATH>` | `find_references` に使う C# ワーカーの実行ファイルです。既定は、環境変数 `CSHARP_AGENT_TOOLS_WORKER` です。なければ、`csharp-agent-tools` と同じフォルダの `csharp-agent-tools-worker` です |

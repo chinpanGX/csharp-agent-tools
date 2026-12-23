@@ -78,6 +78,10 @@ impl PathGuard {
         &self.root
     }
 
+    pub fn read_only(&self) -> bool {
+        self.read_only
+    }
+
     /// 読み取り用に解決する。ルート配下ならよい。
     pub fn resolve_read(&self, input: &str) -> Result<PathBuf, PathError> {
         let mut abs = normalize(&self.root.join(input));

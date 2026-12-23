@@ -136,7 +136,7 @@ L10-L120 | T:Game.PlayerController#81b20e | [RequireComponent(typeof(Rigidbody))
 
 ## edit_symbol
 
-メンバー単位でコードを書き換えます。
+メンバー単位でコードを書き換えます。`--read-only` で起動したときは、ツールの一覧に出ません。
 
 | 引数 | 必須 | 内容 |
 | :--- | :--- | :--- |
