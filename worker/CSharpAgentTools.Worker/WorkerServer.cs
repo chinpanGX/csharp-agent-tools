@@ -124,6 +124,7 @@ public sealed class WorkerServer(TextReader input, TextWriter output)
                 "findReferences" => await FindReferencesAsync(parameters),
                 "inspectExpression" => await InspectExpressionAsync(parameters),
                 "getDiagnostics" => await GetDiagnosticsAsync(parameters),
+                "findUnusedScripts" => await FindUnusedScriptsAsync(parameters),
                 _ => throw new RpcException(RpcException.MethodNotFound, $"method not found: {method}"),
             };
             var response = new JsonObject
@@ -290,18 +291,28 @@ public sealed class WorkerServer(TextReader input, TextWriter output)
 
     async Task<object> GetDiagnosticsAsync(JsonObject parameters)
     {
-        var paths = (parameters["paths"] as JsonArray ?? [])
-            .Select(p => p is JsonValue v && v.TryGetValue<string>(out var s) ? s : null)
-            .ToList();
-        if (paths.Count == 0 || paths.Any(string.IsNullOrEmpty))
+        var paths = GetPaths(parameters, "paths");
+        if (paths.Count == 0)
         {
             throw new RpcException(RpcException.InvalidParams, "paths must be a non-empty array of paths");
         }
         // Rust は 30 秒で諦める。そのあとも調べ続けると、尋ね直すたびに重い計算が重なる
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
         cts.CancelAfter(TimeSpan.FromSeconds(31));
-        return await _host.GetDiagnosticsAsync([.. paths.Select(p => p!)], GetInt(parameters, "limit"), cts.Token);
+        return await _host.GetDiagnosticsAsync(paths, GetInt(parameters, "limit"), cts.Token);
     }
+
+    async Task<object> FindUnusedScriptsAsync(JsonObject parameters)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+        cts.CancelAfter(TimeSpan.FromSeconds(31));
+        return await _host.FindUnusedScriptsAsync(GetPaths(parameters, "files"), GetPaths(parameters, "attached"), cts.Token);
+    }
+
+    static List<string> GetPaths(JsonObject obj, string name) =>
+        [.. (obj[name] as JsonArray ?? []).Select(p => p is JsonValue v && v.TryGetValue<string>(out var s) && s.Length > 0
+            ? s
+            : throw new RpcException(RpcException.InvalidParams, $"{name} must be an array of paths"))];
 
     static string? GetString(JsonObject obj, string name) =>
         obj[name] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;

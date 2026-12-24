@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use crate::assets;
 use crate::format::{Response, escape, header, row};
 use crate::search::{self, MAX_LIMIT, PatternQuery};
 use crate::tools::{Context, Resolved, resolve_anchor};
@@ -96,6 +97,8 @@ struct WorkerResult {
     reloading: bool,
     /// 無効な `#if` の中で、シンボルと同じ名前がある行。ワーカーが探していなければ None。
     inactive: Option<Vec<InactiveLine>>,
+    /// Unity のアセットの中で探すもの。アセットから使えないシンボルでは None。
+    assets: Option<assets::AssetTarget>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -513,7 +516,19 @@ fn format_result(
             b.column,
         ))
     });
-    if refs.is_empty() {
+    let assets = result
+        .assets
+        .map(|t| assets::find(ctx, &t))
+        .unwrap_or_default();
+    assets::not_read_header(&mut res, &assets.not_read);
+    if !assets.rows.is_empty() {
+        res.header(header(
+            "NOTE",
+            "ASSET_MATCHES",
+            &[("count", assets.rows.len().to_string())],
+        ));
+    }
+    if refs.is_empty() && assets.rows.is_empty() {
         res.header(header(
             "NOTE",
             "NO_MATCHES",
@@ -524,17 +539,20 @@ fn format_result(
     inactive_header(&mut res, result.inactive.as_deref());
     let mut inactive = result.inactive.unwrap_or_default();
     inactive.sort_by_cached_key(|l| (search::path_key(unity, &l.path), l.line));
-    refs.extend(inactive.into_iter().map(|l| WorkerRef {
-        path: l.path,
-        line: l.line,
-        column: 0,
-        kind: "inactive".to_string(),
-    }));
+    let inactive: Vec<WorkerRef> = inactive
+        .into_iter()
+        .map(|l| WorkerRef {
+            path: l.path,
+            line: l.line,
+            column: 0,
+            kind: "inactive".to_string(),
+        })
+        .collect();
     let mut views: HashMap<String, Option<FileView>> = HashMap::new();
-    for r in &refs {
+    let mut show = |res: &mut Response, r: &WorkerRef| {
         if res.is_full() {
             res.add_omitted(1);
-            continue;
+            return;
         }
         let view = views
             .entry(r.path.clone())
@@ -560,7 +578,12 @@ fn format_result(
                 &escape(&text),
             ])
         ));
+    };
+    refs.iter().for_each(|r| show(&mut res, r));
+    for r in assets.rows {
+        res.line(r);
     }
+    inactive.iter().for_each(|r| show(&mut res, r));
     if dotnet {
         // 読み込む構成は Debug だけ。無効な #if の分岐の中の参照は返らないので、参照を表示したファイルにあれば知らせる
         let (branches, files) = views
@@ -1029,6 +1052,86 @@ pub(crate) mod tests {
         );
         assert_eq!(body(&out).len(), 4, "{out}");
         assert!(out.contains("(+1 more items omitted"), "{out}");
+    }
+
+    /// `Move` への参照と、`assets` を返すワーカー。アセットは Player を指す。
+    async fn ask_with_assets(limit: usize, prefab: &str, reply: serde_json::Value) -> String {
+        let guid = "0123456789abcdef0123456789abcdef";
+        let prefab = prefab.replace("GUID", guid);
+        let (_d, mut ctx) = ctx_with(&[
+            ("Assets/Player.cs", PLAYER),
+            ("Assets/Player.cs.meta", &format!("guid: {guid}\n")),
+            ("Assets/Other.cs", OTHER),
+            ("Assets/A.prefab", &prefab),
+            ("Assets/B.prefab", &prefab),
+        ]);
+        let (w, _) = fake_worker(ready(), move |_| {
+            let mut r = move_result(false);
+            for (k, v) in reply.as_object().unwrap() {
+                r["result"][k] = v.clone();
+            }
+            r
+        })
+        .await;
+        ctx.worker = Some(w);
+        let mut q = query("Move");
+        q.limit = limit;
+        find_references(Arc::new(ctx), q).await.unwrap()
+    }
+
+    const PREFAB: &str = "%YAML 1.1\n--- !u!114 &1\nMonoBehaviour:\n  m_Script: {fileID: 11500000, guid: GUID, type: 3}\n  m_Name: X\n";
+
+    fn player_assets() -> serde_json::Value {
+        json!({"types": [{"name": "Player", "files": ["Assets/Player.cs"]}]})
+    }
+
+    #[tokio::test]
+    async fn assets_follow_the_references_and_come_before_inactive_lines() {
+        let reply = json!({"assets": player_assets(), "inactive": [{"path": "Assets/Other.cs", "line": 1}]});
+        let out = ask_with_assets(50, PREFAB, reply.clone()).await;
+        let rows = body(&out);
+        assert_eq!(rows.len(), 6, "{out}");
+        assert_eq!(
+            rows[3..5],
+            [
+                "[ASSET] Assets/A.prefab | name=X",
+                "[ASSET] Assets/B.prefab | name=X"
+            ]
+        );
+        assert!(rows[5].starts_with("[INACTIVE] "), "{out}");
+        assert!(out.contains("[NOTE:ASSET_MATCHES count=2]"), "{out}");
+        // 上限で切れても、見出しの件数はすべてのアセットを数える
+        let out = ask_with_assets(4, PREFAB, reply).await;
+        assert_eq!(body(&out).len(), 4, "{out}");
+        assert!(out.contains("[NOTE:ASSET_MATCHES count=2]"), "{out}");
+        assert!(out.contains("(+2 more items omitted"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn a_symbol_used_only_by_assets_has_matches() {
+        let out = ask_with_assets(
+            50,
+            PREFAB,
+            json!({"assets": player_assets(), "references": []}),
+        )
+        .await;
+        assert_eq!(body(&out).len(), 2, "{out}");
+        assert!(!out.contains("NO_MATCHES"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn assets_that_cannot_be_read_are_reported_only_when_assets_matter() {
+        let out = ask_with_assets(50, "\0\0", json!({"assets": player_assets()})).await;
+        assert!(
+            out.contains(
+                "[NOTE:ASSETS_NOT_READ count=2 paths=\"Assets/A.prefab, Assets/B.prefab\""
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("ASSET_MATCHES"), "{out}");
+        // アセットから使えないシンボルでは、アセットのことを書かない
+        let out = ask_with_assets(50, "\0\0", json!({})).await;
+        assert!(!out.contains("ASSET"), "{out}");
     }
 
     #[tokio::test]

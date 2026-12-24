@@ -4,9 +4,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use csharp_agent_tools_syntax::symbols::SymbolKind;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::assets;
 use crate::format::{Response, escape, header, row};
 use crate::refs::byte_of;
 use crate::search::MAX_LIMIT;
@@ -271,6 +273,19 @@ fn diagnosed_files(ctx: &Context, path: &str) -> Result<Vec<String>, String> {
     Ok(vec![display])
 }
 
+/// 読み込んだどのプロジェクトにもないので、調べていないファイル。
+fn not_checked_header(res: &mut Response, files: &[String]) {
+    if files.is_empty() {
+        return;
+    }
+    let paths = files[..files.len().min(3)].join(", ");
+    res.header(header(
+        "WARN",
+        "NOT_CHECKED",
+        &[("files", files.len().to_string()), ("paths", paths)],
+    ));
+}
+
 pub async fn get_diagnostics(ctx: Arc<Context>, q: DiagnosticsQuery) -> Result<String, String> {
     let limit = q.limit.clamp(1, MAX_LIMIT);
     let c = ctx.clone();
@@ -332,14 +347,10 @@ pub async fn get_diagnostics(ctx: Arc<Context>, q: DiagnosticsQuery) -> Result<S
             &[("project", project), ("files", files.to_string())],
         );
     }
-    if let n @ 1.. = r.not_in_project.len() {
-        let paths = r.not_in_project[..n.min(3)].join(", ");
-        head(
-            "WARN",
-            "NOT_CHECKED",
-            &[("files", n.to_string()), ("paths", paths)],
-        );
-    }
+    not_checked_header(&mut res, &r.not_in_project);
+    let mut head = |kind: &str, code: &str, fields: &[(&str, String)]| {
+        res.header(header(kind, code, fields));
+    };
     if !r.failed_analyzers.is_empty() {
         head(
             "WARN",
@@ -380,6 +391,151 @@ pub async fn get_diagnostics(ctx: Arc<Context>, q: DiagnosticsQuery) -> Result<S
     }
     res.add_omitted(r.total.saturating_sub(shown));
     Ok(res.render())
+}
+
+// ---------------------------------------------------------------- find_unused_scripts
+
+pub struct UnusedQuery {
+    pub path: String,
+    pub limit: usize,
+    pub wait_for_ready: Duration,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UnusedResult {
+    checked: usize,
+    in_assets: usize,
+    in_code: usize,
+    scripts: Vec<UnusedScript>,
+    not_in_project: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UnusedScript {
+    path: String,
+    line: usize,
+    name: String,
+    /// アセットの中の GUID が、このクラスを指すファイル。
+    files: Vec<String>,
+    /// 使われているかもしれないときの手がかりと、その場所。
+    reason: Option<String>,
+    at: Option<String>,
+}
+
+pub async fn find_unused_scripts(ctx: Arc<Context>, q: UnusedQuery) -> Result<String, String> {
+    let c = ctx.clone();
+    let path = q.path.clone();
+    let (files, attached, not_read) = tokio::task::spawn_blocking(move || {
+        let files = diagnosed_files(&c, &path)?;
+        let (attached, not_read) = assets::used_scripts(&c, &files);
+        Ok::<_, String>((files, attached, not_read))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let mut res = Response::with_limit(q.limit.clamp(1, MAX_LIMIT));
+    if files.is_empty() {
+        res.header(header("NOTE", "NO_FILES", &[("path", q.path)]));
+        return Ok(res.render());
+    }
+    let answer = ask(
+        &ctx,
+        "findUnusedScripts",
+        json!({ "files": files, "attached": attached }),
+        &q.path,
+        q.wait_for_ready,
+    )
+    .await?;
+    let r: UnusedResult = serde_json::from_value(answer.value)
+        .map_err(|e| format!("unexpected reply from the C# worker: {e}"))?;
+    if r.not_in_project.len() >= files.len() {
+        return Err(format!(
+            "no answer from the semantic layer: {} is not in any loaded project",
+            q.path
+        ));
+    }
+    state_headers(&mut res, answer.degraded, false);
+    assets::not_read_header(&mut res, &not_read);
+    not_checked_header(&mut res, &r.not_in_project);
+    tokio::task::spawn_blocking(move || format_unused(&ctx, res, r, &files))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+fn format_unused(ctx: &Context, mut res: Response, r: UnusedResult, asked: &[String]) -> String {
+    // partial のクラスには、聞いた範囲の外のファイルもある。そのファイルをアセットが使っていないかも確かめる
+    let others: Vec<String> = r
+        .scripts
+        .iter()
+        .flat_map(|s| &s.files)
+        .filter(|f| !asked.contains(f))
+        .cloned()
+        .collect();
+    let used = match others.is_empty() {
+        true => Vec::new(),
+        false => assets::used_scripts(ctx, &others).0,
+    };
+    let (in_assets, rest): (Vec<_>, Vec<_>) = r
+        .scripts
+        .into_iter()
+        .partition(|s| s.files.iter().any(|f| used.contains(f)));
+    let (unused, check): (Vec<_>, Vec<_>) = rest.into_iter().partition(|s| s.reason.is_none());
+    res.header(header(
+        "NOTE",
+        "SCRIPTS",
+        &[
+            ("checked", r.checked.to_string()),
+            ("in_assets", (r.in_assets + in_assets.len()).to_string()),
+            ("in_code", r.in_code.to_string()),
+            ("unused", unused.len().to_string()),
+            ("check", check.len().to_string()),
+        ],
+    ));
+    for s in unused.iter().chain(&check) {
+        if res.is_full() {
+            res.add_omitted(1);
+            continue;
+        }
+        let kind = if s.reason.is_some() {
+            "CHECK"
+        } else {
+            "UNUSED"
+        };
+        let mut columns = vec![
+            format!("[{kind}] {}:{}", escape(&s.path), s.line),
+            escape(&type_anchor(ctx, s)),
+        ];
+        let at = s.at.as_deref().unwrap_or("-");
+        let why = match s.reason.as_deref() {
+            None => None,
+            Some("string") => Some(format!("the name is in a string: {at}")),
+            Some("inactive") => Some(format!("the name is in an inactive #if branch: {at}")),
+            Some("unresolved") => Some(format!("the name could not be resolved: {at}")),
+            Some("attribute") => Some(format!("code may find it by its attribute: {at}")),
+            Some(other) => Some(format!("{other}: {at}")),
+        };
+        columns.extend(why.map(|w| escape(&w)));
+        res.line(row(&columns.iter().map(String::as_str).collect::<Vec<_>>()));
+    }
+    res.render()
+}
+
+/// クラスのアンカー。ファイルを読めなければ、名前だけ。
+fn type_anchor(ctx: &Context, s: &UnusedScript) -> String {
+    let simple = s.name.rsplit('.').next().unwrap_or(&s.name);
+    let simple = simple.split('<').next().unwrap_or(simple);
+    let file = ctx.guard.resolve_read(&s.path).ok();
+    let cached = file.and_then(|f| ctx.cache.get(ctx, &f).ok());
+    cached
+        .and_then(|c| {
+            let found = c.symbols.symbols.iter().find(|t| {
+                t.kind == SymbolKind::Type
+                    && t.name == simple
+                    && (t.start_line..=t.end_line).contains(&s.line)
+            });
+            found.map(|t| t.anchor())
+        })
+        .unwrap_or_else(|| s.name.clone())
 }
 
 #[cfg(test)]
@@ -663,5 +819,135 @@ mod tests {
             get_diagnostics(Arc::new(ctx), q).await.unwrap();
             assert_eq!(seen.lock().unwrap()[0]["params"]["limit"], sent);
         }
+    }
+
+    fn unused(path: &str, limit: usize) -> UnusedQuery {
+        UnusedQuery {
+            path: path.to_string(),
+            limit,
+            wait_for_ready: Duration::from_millis(50),
+        }
+    }
+
+    const PLAYER_GUID: &str = "0123456789abcdef0123456789abcdef";
+
+    /// Player だけがプレハブに付いているプロジェクト。
+    fn project_with_a_prefab() -> (tempfile::TempDir, Context) {
+        let (d, ctx) = sample();
+        for (path, text) in [
+            ("Player.cs.meta", format!("guid: {PLAYER_GUID}\n")),
+            ("Other.cs.meta", format!("guid: {}\n", "f".repeat(32))),
+            (
+                "P.prefab",
+                format!(
+                    "%YAML 1.1\n--- !u!114 &1\nMonoBehaviour:\n  m_Script: {{fileID: 11500000, guid: {PLAYER_GUID}, type: 3}}\n"
+                ),
+            ),
+            ("Binary.asset", "\0".to_string()),
+        ] {
+            std::fs::write(d.path().join("Assets").join(path), text).unwrap();
+        }
+        (d, ctx)
+    }
+
+    #[tokio::test]
+    async fn unused_scripts_are_listed_before_the_ones_to_check() {
+        let script = |line, name: &str, reason: Value, at: &str| {
+            json!({"path": "Assets/Other.cs", "line": line, "name": name,
+                   "files": ["Assets/Other.cs"], "reason": reason, "at": at})
+        };
+        let reply = json!({"result": {
+            "checked": 9, "inAssets": 1, "inCode": 3, "notInProject": ["Assets/New.cs"],
+            "scripts": [
+                script(1, "Game.Other", json!("string"), "Assets/A.cs:2"),
+                script(1, "Other", json!("inactive"), "Assets/A|B.cs:3"),
+                script(1, "Other", json!("unresolved"), "Assets/A.cs:4"),
+                script(1, "Other", json!("attribute"), "Lib.Register"),
+                script(1, "Other", json!(null), ""),
+            ]
+        }});
+        let (_d, mut ctx) = project_with_a_prefab();
+        let (w, seen) = fake_worker(ready(), move |_| reply.clone()).await;
+        ctx.worker = Some(w);
+        let ctx = Arc::new(ctx);
+        let out = find_unused_scripts(ctx.clone(), unused("Assets", 50))
+            .await
+            .unwrap();
+        let place = "Assets/Other.cs:1 | T:Other#";
+        let lines: Vec<String> = out
+            .lines()
+            .map(|l| match l.split_once(place) {
+                // ハッシュの 6 桁は比べない
+                Some((head, rest)) => format!("{head}{place}{}", &rest[6..]),
+                None => l.to_string(),
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "[NOTE:ASSETS_NOT_READ count=1 paths=\"Assets/Binary.asset\" note=\"not saved as text, so scripts used there are not known\"]".to_string(),
+                "[WARN:NOT_CHECKED files=1 paths=\"Assets/New.cs\"]".to_string(),
+                "[NOTE:SCRIPTS checked=9 in_assets=1 in_code=3 unused=1 check=4]".to_string(),
+                format!("[UNUSED] {place}"),
+                format!("[CHECK] {place} | the name is in a string: Assets/A.cs:2"),
+                format!("[CHECK] {place} | the name is in an inactive #if branch: Assets/A\\|B.cs:3"),
+                format!("[CHECK] {place} | the name could not be resolved: Assets/A.cs:4"),
+                format!("[CHECK] {place} | code may find it by its attribute: Lib.Register"),
+            ]
+        );
+        assert_eq!(seen.lock().unwrap()[0]["method"], "findUnusedScripts");
+        assert_eq!(
+            seen.lock().unwrap()[0]["params"],
+            json!({"files": ["Assets/Other.cs", "Assets/Player.cs"], "attached": ["Assets/Player.cs"]})
+        );
+        let out = find_unused_scripts(ctx, unused("Assets", 1)).await.unwrap();
+        assert!(out.contains("unused=1 check=4]"), "{out}");
+        assert!(out.contains("(+4 more items omitted"), "{out}");
+    }
+
+    /// partial のクラスの、聞かれていないほうのファイルがアセットで使われている。
+    #[tokio::test]
+    async fn a_script_used_through_a_file_that_was_not_asked_for_is_not_unused() {
+        let reply = json!({"result": {
+            "checked": 1, "inAssets": 0, "inCode": 0, "notInProject": [],
+            "scripts": [{"path": "Assets/Other.cs", "line": 1, "name": "Player",
+                         "files": ["Assets/player.cs", "Assets/Other.cs"]}]
+        }});
+        let (_d, mut ctx) = project_with_a_prefab();
+        std::fs::remove_file(_d.path().join("Assets/Binary.asset")).unwrap();
+        let (w, _) = fake_worker(ready(), move |_| {
+            let mut r = reply.clone();
+            r["result"]["scripts"][0]["files"][0] = "Assets/Player.cs".into();
+            r
+        })
+        .await;
+        ctx.worker = Some(w);
+        let out = find_unused_scripts(Arc::new(ctx), unused("Assets/Other.cs", 50))
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            "[NOTE:SCRIPTS checked=1 in_assets=1 in_code=0 unused=0 check=0]\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn unused_scripts_are_never_a_guess() {
+        let (_d, ctx) = sample();
+        let e = find_unused_scripts(Arc::new(ctx), unused("Assets", 50))
+            .await
+            .unwrap_err();
+        assert!(e.contains("no C# worker"), "{e}");
+        let (_d, mut ctx) = sample();
+        let (w, _) = fake_worker(ready(), |_| {
+            json!({"result": {"checked": 0, "inAssets": 0, "inCode": 0, "scripts": [],
+                              "notInProject": ["Assets/Other.cs", "Assets/Player.cs"]}})
+        })
+        .await;
+        ctx.worker = Some(w);
+        let e = find_unused_scripts(Arc::new(ctx), unused("Assets", 50))
+            .await
+            .unwrap_err();
+        assert!(e.contains("not in any loaded project"), "{e}");
     }
 }

@@ -753,7 +753,7 @@ public sealed class WorkspaceHost
     /// <paramref name="fullPath"/> のドキュメント(大文字小文字は区別しない)。ソリューションが持つパスの索引で探す。
     /// 変更が数千件あるとき、1 件ごとにすべてのドキュメントを見ると、それだけで数秒かかる。
     /// </summary>
-    static List<DocumentId> DocumentIds(Solution solution, string fullPath) =>
+    internal static List<DocumentId> DocumentIds(Solution solution, string fullPath) =>
         [.. solution.GetDocumentIdsWithFilePath(fullPath).Where(id => solution.GetDocument(id) is not null)];
 
     /// <summary>
@@ -957,6 +957,15 @@ public sealed class WorkspaceHost
             // 読み直しの組み立て中は、前の中身で答えている(古いかもしれない)
             Reloading = reloading ? true : null,
         };
+    }
+
+    /// <summary>アセットからもコードからも使われていない Unity のスクリプト。前に届いた変更を待ってから答える。</summary>
+    /// <param name="attached">アセットが使っているファイル。</param>
+    public async Task<UnusedScriptsResult> FindUnusedScriptsAsync(
+        IReadOnlyList<string> files, IReadOnlyCollection<string> attached, CancellationToken ct)
+    {
+        var (state, _) = await CurrentAsync(ct);
+        return await UnusedScriptFinder.FindAsync(state.Root, state.Solution, files, attached, ct);
     }
 
     /// <summary>ある位置の式の型と、名前の解決先。<see cref="FindReferencesAsync"/> と同じく、前に届いた変更を待ってから答える。</summary>

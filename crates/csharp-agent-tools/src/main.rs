@@ -2,6 +2,7 @@
 //!
 //! 標準入出力で MCP を話す。ログは標準エラーに出す（標準出力はプロトコル専用）。
 
+mod assets;
 mod cli;
 mod dotnet;
 mod edit;

@@ -143,6 +143,16 @@ pub struct DiagnosticsParams {
     pub wait_for_ready_ms: Option<u64>,
 }
 
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct UnusedScriptsParams {
+    /// .cs file or folder to check, relative to the project root (default "Assets"). The whole project is always searched for uses.
+    pub path: Option<String>,
+    /// Maximum number of scripts (default 50, max 200).
+    pub limit: Option<usize>,
+    /// How long to wait for the semantic layer to finish loading (default 2500, max 30000).
+    pub wait_for_ready_ms: Option<u64>,
+}
+
 fn wait_for_ready(ms: Option<u64>) -> std::time::Duration {
     std::time::Duration::from_millis(ms.unwrap_or(2500).min(refs::MAX_WAIT_FOR_READY_MS))
 }
@@ -289,6 +299,9 @@ impl Server {
             // 必ず拒否するツールを見せると、AI が呼んで失敗する往復と、説明を読む分が無駄になる
             tool_router.remove_route("edit_symbol");
         }
+        if !ctx.workspace().is_unity {
+            tool_router.remove_route("find_unused_scripts");
+        }
         if roots.is_empty() {
             // 使えない引数の説明を、AI に毎回読ませない
             for route in tool_router.map.values_mut() {
@@ -396,7 +409,7 @@ impl Server {
 
     #[tool(
         name = "find_references",
-        description = "Find references to a symbol across the project with the semantic (Roslyn) layer: definitions, reads, writes, calls and implementations. Use it rather than a text search to find usages: it tells apart overloads and same-named members, and follows interfaces and overrides. Each line gives [KIND] path:line, the anchor of the containing member and the line text. Unity message methods and serialized fields get a note, since scenes and prefabs can use them without code references. Code in inactive #if branches cannot be resolved, so lines there that contain the name come last as [INACTIVE]; check them before renaming or changing a signature. While the semantic layer is loading, approximate identifier matches are returned with a [STATUS:LOADING_FALLBACK] header."
+        description = "Find references to a symbol across the project with the semantic (Roslyn) layer: definitions, reads, writes, calls and implementations. Use it rather than a text search to find usages: it tells apart overloads and same-named members, and follows interfaces and overrides. Each line gives [KIND] path:line, the anchor of the containing member and the line text. For Unity scripts, [ASSET] lines give the prefabs, scenes and assets that use the class, or that call the method from a UnityEvent or animation event. Unity message methods and serialized fields get a note, since Unity can use them without code references. Code in inactive #if branches cannot be resolved, so lines there that contain the name come last as [INACTIVE]; check them before renaming or changing a signature. While the semantic layer is loading, approximate identifier matches are returned with a [STATUS:LOADING_FALLBACK] header."
     )]
     async fn find_references(
         &self,
@@ -449,17 +462,39 @@ impl Server {
         let out = semantic::get_diagnostics(self.ctx.clone(), q).await?;
         Ok(with_notes(&self.ctx, out, true))
     }
+
+    #[tool(
+        name = "find_unused_scripts",
+        description = "Unity scripts (MonoBehaviour and ScriptableObject classes) that no prefab, scene or other asset has and no code refers to. Deletes nothing. [UNUSED]: no use was found. [CHECK]: no use was found, but the script may be used by name; the line says where to look. Not seen: names inside asset data (Addressables keys, visual scripting) and other projects that use this one as a package. Semantic layer only: an error, never a guess, when it cannot answer."
+    )]
+    async fn find_unused_scripts(
+        &self,
+        Parameters(p): Parameters<UnusedScriptsParams>,
+    ) -> Result<String, String> {
+        let q = semantic::UnusedQuery {
+            path: p.path.unwrap_or_else(|| "Assets".to_string()),
+            limit: p.limit.unwrap_or(50),
+            wait_for_ready: wait_for_ready(p.wait_for_ready_ms),
+        };
+        let out = semantic::find_unused_scripts(self.ctx.clone(), q).await?;
+        Ok(with_notes(&self.ctx, out, true))
+    }
 }
 
 /// AI に渡す使い方の流れ。
-fn instructions(read_only: bool) -> String {
+fn instructions(read_only: bool, unity: bool) -> String {
     let edit = if read_only {
         ""
     } else {
         ", and edit_symbol to change one member using its anchor and hash"
     };
+    let unused = if unity {
+        " Use find_unused_scripts to find Unity scripts that no asset and no code uses."
+    } else {
+        ""
+    };
     format!(
-        "Fast, token-light C# code navigation for Unity and .NET projects. Use search_symbols to find a type or member by name, search_pattern for text such as string literals and comments, get_outline to list the types and members of a file or folder with their anchors (e.g. M:Game.Player.Move(Vector2)#a1b2c3), then get_symbol_body to read only the members you need{edit}. Use find_references, not a text search, to find callers, writes and implementations of a symbol, get_type_info for the type or resolved symbol at a position, and get_diagnostics for the compile errors of a file or folder. Output is one entry per line; lines starting with [WARN:...], [NOTE:...] or [STATUS:...] describe problems or caveats."
+        "Fast, token-light C# code navigation for Unity and .NET projects. Use search_symbols to find a type or member by name, search_pattern for text such as string literals and comments, get_outline to list the types and members of a file or folder with their anchors (e.g. M:Game.Player.Move(Vector2)#a1b2c3), then get_symbol_body to read only the members you need{edit}. Use find_references, not a text search, to find callers, writes and implementations of a symbol, get_type_info for the type or resolved symbol at a position, and get_diagnostics for the compile errors of a file or folder.{unused} Output is one entry per line; lines starting with [WARN:...], [NOTE:...] or [STATUS:...] describe problems or caveats."
     )
 }
 
@@ -472,6 +507,39 @@ impl ServerHandler for Server {
                 "csharp-agent-tools",
                 env!("CARGO_PKG_VERSION"),
             ))
-            .with_instructions(instructions(self.ctx.guard.read_only()))
+            .with_instructions(instructions(
+                self.ctx.guard.read_only(),
+                self.ctx.workspace().is_unity,
+            ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::PathGuard;
+
+    /// 使えないツールの説明を、AI に毎回読ませない。
+    #[test]
+    fn unity_tools_are_listed_only_for_unity_projects() {
+        for unity in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(d.path().join("Assets")).unwrap();
+            let marker = match unity {
+                true => "ProjectSettings/ProjectVersion.txt",
+                false => "App/App.csproj",
+            };
+            std::fs::create_dir_all(d.path().join(marker).parent().unwrap()).unwrap();
+            std::fs::write(d.path().join(marker), "<Project />").unwrap();
+            let guard = PathGuard::new(d.path(), &[], false).unwrap();
+            let workspace = Workspace::load(guard.root(), None);
+            let server = Server::new(Context::new(guard, workspace), Roots::default());
+            let tools = server.tool_router.list_all();
+            let listed = tools.iter().any(|t| t.name == "find_unused_scripts");
+            assert_eq!(listed, unity);
+            let info = server.get_info();
+            let guide = info.instructions.unwrap();
+            assert_eq!(guide.contains("find_unused_scripts"), unity, "{guide}");
+        }
     }
 }

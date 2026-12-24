@@ -26,6 +26,8 @@ pub struct Context {
     /// .NET: 取りこぼしの安全網の基準(`watch::sweep`)。`mark_load_start` で作る。Unity では None。
     baseline: std::sync::Mutex<Option<crate::watch::Snapshot>>,
     pub cache: FileCache,
+    /// Unity のアセットが使うスクリプト。
+    pub assets: crate::assets::AssetIndex,
     /// 読むコミット。None なら作業ツリーを読む。
     pub commit: Option<crate::git::Commit>,
     commits: std::sync::Arc<crate::git::Commits>,
@@ -59,6 +61,7 @@ impl Context {
             load_sources: Default::default(),
             baseline: Default::default(),
             cache: FileCache::default(),
+            assets: Default::default(),
             commit: None,
             commits: Default::default(),
             notes_reported: Default::default(),
