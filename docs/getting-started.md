@@ -85,7 +85,7 @@ claude mcp add --scope project csharp-agent-tools -- csharp-agent-tools
 ## ワーカーを入れる（find_references を使うとき）
 
 `find_references` には、C#（Roslyn）のワーカー `csharp-agent-tools-worker` が答えます。ワーカーは `cargo install` では入りません。
-ワーカーがないと、`find_references` は識別子の一致による近似を返します。そのとき `[STATUS:LOADING_FALLBACK]` を付けます。ほかのツールは、ワーカーなしで使えます。
+ワーカーがないと、`find_references` は識別子の一致による近似を返します。そのとき `[STATUS:LOADING_FALLBACK]` を付けます。`get_type_info` と `get_diagnostics` は、ワーカーがないとエラーになります。ほかのツールは、ワーカーなしで使えます。
 
 ワーカーのビルドには .NET 10 SDK が要ります。実行には .NET 10 のランタイムが要ります。ランタイムは SDK に入っています（[ダウンロード](https://dotnet.microsoft.com/download)）。
 
@@ -132,6 +132,7 @@ Unity のプロジェクトでは、ワーカーは Unity が作った `.csproj`
 
 > **リポジトリのコードが動きます。** ワーカーは、プロジェクトを開くときに MSBuild の design-time build を行います。これは IDE と同じです。ここでの IDE は、Visual Studio、Rider、VS Code の C# 拡張です。
 > `.csproj`、`Directory.Build.props`、`.targets` などに書いてある MSBuild のコード(`Exec` などのタスク)が、あなたの権限で動きます。
+> プロジェクトのアナライザーとソースジェネレーターの DLL も動きます。アナライザーが動くのは、`get_diagnostics` を呼んだときです。
 > 信頼していないリポジトリでは、`--no-semantic` を付けて起動してください。そのときは第1層だけで動きます。`find_references` は近似になります。
 > `claude mcp add --scope user` で登録すると、Claude Code を開いたどのフォルダでもこれが起きます。信頼していないリポジトリを開くことがあるなら、プロジェクトごとに登録してください。
 > 起動するたびに、標準エラーにも同じ注意を 1 行出します。MCP クライアントは、ふつうこれを表示しません。

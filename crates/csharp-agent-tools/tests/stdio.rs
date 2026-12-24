@@ -308,6 +308,7 @@ fn read_only_hides_edit_symbol() {
         names,
         [
             "find_references",
+            "get_diagnostics",
             "get_outline",
             "get_symbol_body",
             "get_type_info",
@@ -331,7 +332,7 @@ fn read_only_hides_edit_symbol() {
     );
 
     let (instructions, tools, _) = run(&[]);
-    assert_eq!(tools.as_array().unwrap().len(), 7, "{tools}");
+    assert_eq!(tools.as_array().unwrap().len(), 8, "{tools}");
     assert!(instructions.contains("edit_symbol"), "{instructions}");
 }
 

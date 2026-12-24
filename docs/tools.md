@@ -207,7 +207,7 @@ OK | hash=f28c90 | file_hash=77a1bc04 | lines=L45-L71
 - 書き込みは 1 つずつ行います。まず、同じフォルダの一時ファイルに書きます。次に、元のファイルと置き換えます
 - `int a, b;` のように、1 つの宣言に複数の名前があることがあります。消すか置き換えるとほかの名前も消えるときは、拒否します
 
-構文チェックは tree-sitter による構文だけです。型の間違いや、存在しないメソッドの呼び出しは検出しません（今後足す `get_diagnostics` で扱います）。
+構文チェックは tree-sitter による構文だけです。型の間違いや、存在しないメソッドの呼び出しは検出しません。まとまった書き換えのあとに、[`get_diagnostics`](#get_diagnostics) で確かめてください。
 
 ## find_references
 
@@ -272,6 +272,35 @@ defined_at | assembly System.Linq
 - UTF-16 のファイルは調べられません。エラーにします
 - 近似はしません。ワーカーがない、読み込み中、時間切れなどのときは、理由を付けてエラーにします
 
+---
+
+## get_diagnostics
+
+ファイルかフォルダのコンパイルエラーを、ビルドせずに返します。第2層のワーカーが必要です。
+まとまった書き換えのあとに呼びます。フォルダを指定すると、変えたメソッドを呼ぶ別のファイルのエラーも分かります。
+
+| 引数 | 既定 | 内容 |
+| :--- | :--- | :--- |
+| `path` | （必須） | .cs ファイルか、フォルダ。ルートそのものは指定できません |
+| `limit` | 50 | 最大件数（最大 200） |
+| `wait_for_ready_ms` | 2500 | 第2層の読み込みを待つ時間（最大 30000） |
+
+```text
+[ERROR] Assets/Scripts/Player.cs:12:9 | CS1061 | 'Enemy' does not contain a definition for 'Hit' and no accessible extension method ...
+[ERROR] Lib/Clock.cs:30:17 | CS0103 | The name 'TimeProvider' does not exist in the current context | projects=Lib(net48)
+```
+
+- 返すのはエラーだけです。コンパイラ、プロジェクトのアナライザー、ソースジェネレーターのエラーを返します。警告は返しません
+- エラーがなければ `[NOTE:NO_ERRORS files=N]` を返します。`N` は、調べたファイルの数です
+- `projects=` は、一部のプロジェクトかターゲットだけでエラーになるときに付きます
+- 対象のファイルは、呼んだ時点のディスクの中身で調べます。対象の外のファイルは、監視の通知が届くまで反映しません
+- `#pragma warning disable` などで抑えたエラーは返しません
+- 重大度の設定は、プロジェクトに合わせます
+  - Unity では、csproj の `NoWarn`、`TreatWarningsAsErrors`、`WarningsAsErrors`、`CodeAnalysisRuleSet` を使います。`.editorconfig` は使いません
+  - .NET では、MSBuild が読んだ設定を使います。`.editorconfig` の変更はすぐ反映します。新しく足した `.editorconfig` は、プロジェクトを読み直すまで反映しません
+- コンパイラがコードを出力するときだけに出すエラー（`CS4007` など）は返しません。確かめるには、ビルドしてください
+- 近似はしません。ワーカーがない、読み込み中、30 秒以内に答えないなどのときは、理由を付けてエラーにします。どのプロジェクトにも入っていないファイルも同じです
+
 ## 見出し行の一覧
 
 | 見出し | 意味 |
@@ -288,6 +317,12 @@ defined_at | assembly System.Linq
 | `[NOTE:PREPROCESSOR]` | 無効な `#if` 分岐があります。その中のシンボルは一覧に出ません |
 | `[NOTE:NO_MATCHES]` | 何も見つかりませんでした |
 | `[NOTE:NO_FILES_MATCHED]` | `path_glob` に一致するファイルがありませんでした |
+| `[NOTE:NO_ERRORS]` | `get_diagnostics` で、エラーが 0 件でした。`files` は、調べたファイルの数です |
+| `[NOTE:TRUNCATED]` | `get_diagnostics` で、エラーの件数(`total`)が上限を超えました |
+| `[NOTE:PROJECT_GUESSED]` | Unity: csproj に載っていないファイルを、推測したプロジェクト(`project`)で調べました。推測が外れると、実際にはないエラーが出ます |
+| `[WARN:NOT_CHECKED]` | どのプロジェクトにも入っていない .cs を調べていません。`paths` は 3 つまでです |
+| `[WARN:ANALYZER_FAILED]` | アナライザーかソースジェネレーターを読み込めないか、例外で止まりました。エラーが欠けることや、実際にはないエラーが出ることがあります |
+| `[WARN:PROJECT_ERRORS]` | 対象のプロジェクトに、`path` で指定できない場所のエラーがあります。場所のないエラー、生成されたコードの中のエラー、読めない追加ファイルです。`(from a source generator)` は、ソースジェネレーターが出したものです。参照先を DLL で探すソースジェネレーター（Netcode for Entities など）は、ビルドが通るプロジェクトでもエラーを出します |
 | `[NOTE:NO_FILES]` | フォルダに .cs がありません |
 | `[NOTE:FILES_NOT_READ]` | 上限に達したので、残りのファイルは読んでいません |
 | `[NOTE:FILES_SKIPPED]` | 大きすぎるファイルを読みませんでした |
@@ -299,7 +334,7 @@ defined_at | assembly System.Linq
 | `[NOTE:NO_SOLUTION]` | .NET: ルートに `.sln` / `.slnx` がないので、ルートの下の全 `.csproj` を使いました(`csproj` に数)。付き方は `SOLUTION_CHOSEN` と同じです |
 | `[NOTE:FIRST_TARGET]` | .NET: ターゲットが複数のプロジェクトでは、ファイルの `#if` を最初のターゲット(`target`)のシンボルで評価しました。順番は、csproj に書いた順です。ほかのターゲットでは違うことがあります |
 | `[NOTE:NOT_IN_PROJECT]` | .NET: 読み込んだどのプロジェクトにも入っていないファイル(`path`)の `#if` を、シンボルなしで評価しました |
-| `[NOTE:RELOADING]` | .NET: 読み直しの最中なので、`find_references` が前の中身で答えました。ファイルの変更は反映しています |
+| `[NOTE:RELOADING]` | .NET: 読み直しの最中なので、`find_references` が前の中身で答えました。ファイルの変更は反映しています。`get_type_info` と `get_diagnostics` も同じです |
 | `[NOTE:NOT_SEARCHED]` | .NET: `find_references` は、ソースジェネレーターの出力や XAML / Razor からの参照を返しません。プロジェクトにあるもの(`kinds`: `generators`、`xaml`、`razor`、`cshtml`)を知らせます |
 | `[WARN:OUTSIDE_ROOT]` | .NET: `find_references` で、ルートの外のファイルの参照(`count` 件)を出していません |
 | `[NOTE:GENERATED_EXCLUDED]` | .NET: `find_references` で、`obj/` の下の生成ファイルの参照(`count` 件)を出していません |

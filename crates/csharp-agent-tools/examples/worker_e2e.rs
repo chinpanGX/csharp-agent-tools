@@ -199,6 +199,7 @@ fn run() -> Result<(String, PathBuf), String> {
         snapshot.push_str(&format!("### {tool} {args}\n{}\n", describe(&reply)));
         first.get_or_insert(reply);
     }
+    check_unity_diagnostics(&mut session, root)?;
     let log = session.stop();
 
     let res = first.ok_or("no calls")?;
@@ -236,6 +237,42 @@ fn run() -> Result<(String, PathBuf), String> {
     )?;
     compare_snapshot(&snapshot)?;
     Ok((server, worker))
+}
+
+/// Unity の診断。csproj にないファイルと、メソッドの引数を変えたときに別のファイルに出るエラー。
+fn check_unity_diagnostics(session: &mut Session, root: &Path) -> Result<(), String> {
+    let mut diagnose = |args: Value| text_of(&session.call("get_diagnostics", args)?);
+    let check = |text: &str, cond: bool, what: &str| {
+        cond.then_some(())
+            .ok_or_else(|| format!("{what}\n--- output ---\n{text}"))
+    };
+    let text = diagnose(json!({"path":"Assets"}))?;
+    check(
+        &text,
+        text.starts_with("[NOTE:NO_ERRORS files=5]\n") && !text.contains("[ERROR]"),
+        "the fixture has errors",
+    )?;
+    std::fs::write(root.join("Assets/A.cs"), A.replace("M()", "M(int n)"))
+        .map_err(|e| e.to_string())?;
+    std::fs::write(
+        root.join("Assets/New.cs"),
+        "class New { void N() { new A().M(); } }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let text = diagnose(json!({"path":"Assets"}))?;
+    check(
+        &text,
+        text.contains("[NOTE:PROJECT_GUESSED project=Assembly-CSharp files=1]")
+            && text.contains("[ERROR] Assets/B.cs:5:17 | CS7036 | ")
+            && text.contains("[ERROR] Assets/New.cs:1:32 | CS7036 | "),
+        "the errors of the changed method were not returned",
+    )?;
+    let text = diagnose(json!({"path":"Assets","limit":1}))?;
+    check(
+        &text,
+        text.contains("[NOTE:TRUNCATED shown=1 total=2]") && text.matches("[ERROR]").count() == 1,
+        "the limit was not applied",
+    )
 }
 
 /// .NET の E2E。fixture を複製して restore し、本物のワーカー(MSBuildWorkspace)で答えることを確かめる。
@@ -298,6 +335,18 @@ fn run_dotnet(server: &str, worker: &Path) -> Result<(), String> {
         text.contains("symbol | Method App.Derived.Run()")
             && text.contains("defined_at | App/Derived.cs:5"),
         "the call in App/Derived.cs was not resolved",
+    )?;
+    let text = text_of(&session.call(
+        "get_diagnostics",
+        json!({"path":"Tools","wait_for_ready_ms":30000}),
+    )?)?;
+    check(
+        &text,
+        text.contains("[NOTE:NO_ERRORS files=1]")
+            && text.contains("[WARN:NOT_CHECKED files=1 paths=\"Tools/Excluded/Old.cs\"]")
+            && !text.contains("ANALYZER_FAILED")
+            && !text.contains("PROJECT_ERRORS"),
+        "the diagnostics of Tools are not as expected",
     )?;
     // 生成ファイル(obj/ の GlobalUsings.g.cs)の参照は外して知らせる
     let text = text_of(&session.call(
