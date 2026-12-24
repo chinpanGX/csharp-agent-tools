@@ -21,8 +21,12 @@ public sealed record SymbolSummary(
 /// </summary>
 public sealed record ReferenceItem(string Path, int Line, int Column, string Kind);
 
+/// <summary>無効な <c>#if</c> の中の行。行は 1 始まり。</summary>
+public sealed record InactiveLine(string Path, int Line);
+
 /// <param name="OutsideRoot">ルートの外の文書にあったので外した位置の数。</param>
 /// <param name="GeneratedExcluded">.NET で、<c>obj/</c> の下の生成ファイルにあったので外した位置の数。</param>
+/// <param name="Inactive">無効な <c>#if</c> の中で、シンボルと同じ名前がある行。名前で探せないシンボル(インデクサ、演算子)では null。</param>
 /// <param name="Reloading">.NET で、読み直しの組み立て中なので前の中身で答えたなら true。そうでなければ null。</param>
 /// <param name="NotSearched">.NET で、検索していないので参照が漏れうるものの種類(generators、xaml、razor、cshtml)。なければ null。</param>
 public sealed record FindReferencesResult(
@@ -31,7 +35,8 @@ public sealed record FindReferencesResult(
     int OutsideRoot = 0,
     int GeneratedExcluded = 0,
     IReadOnlyList<string>? NotSearched = null,
-    bool? Reloading = null);
+    bool? Reloading = null,
+    IReadOnlyList<InactiveLine>? Inactive = null);
 
 internal static class ReferenceFinder
 {
@@ -144,6 +149,7 @@ internal static class ReferenceFinder
             }
         }
 
+        IReadOnlyCollection<ISymbol> searched = symbols;
         if (kind != "implementations")
         {
             // 関連するシンボルは起点ごとに求めて合わせる。参照の検索はもともとほかのターゲットにも広がるので、
@@ -157,6 +163,7 @@ internal static class ReferenceFinder
                     related.TryAdd(key, r);
                 }
             }
+            searched = related.Values;
             var references = symbols.Any(s => SpreadsThroughHierarchy(s, related))
                 ? await FindByNameAsync(symbol, related, solution, ct)
                 : await FindEachWithRoslynAsync(symbols, related, solution, ct);
@@ -189,7 +196,8 @@ internal static class ReferenceFinder
             .ThenBy(r => r.Line)
             .ThenBy(r => r.Column)
             .ToList();
-        return new FindReferencesResult(Summarize(symbol), sorted, outsideRoot.Count, generated.Count);
+        var inactive = await InactiveFinder.FindAsync(root, solution, dotnet, searched, sorted.Select(r => r.Path), ct);
+        return new FindReferencesResult(Summarize(symbol), sorted, outsideRoot.Count, generated.Count, Inactive: inactive);
     }
 
     static async Task<IReadOnlyCollection<(Location Location, string Kind)>> FindEachWithRoslynAsync(

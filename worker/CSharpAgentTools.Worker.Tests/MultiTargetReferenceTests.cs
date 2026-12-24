@@ -79,6 +79,9 @@ public class MultiTargetReferenceTests(DotnetWorkspaceTests.Restored restored) :
             [At("call", "App/Program.cs", "Hello"), At("def", "Lib/Greeter.cs", "Hello", 1)],
             net10);
         AssertResults([At("def", "Lib/Greeter.cs", "Hello", 2)], net8);
+        // どちらの分岐も、いずれかのターゲットでは有効
+        Assert.Empty(net10.Inactive!);
+        Assert.Empty(net8.Inactive!);
     }
 
     [Fact]

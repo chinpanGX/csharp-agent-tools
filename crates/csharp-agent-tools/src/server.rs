@@ -396,7 +396,7 @@ impl Server {
 
     #[tool(
         name = "find_references",
-        description = "Find references to a symbol across the project with the semantic (Roslyn) layer: definitions, reads, writes, calls and implementations. Each line gives [KIND] path:line, the anchor of the containing member and the line text. Unity message methods and serialized fields get a note, since scenes and prefabs can use them without code references. While the semantic layer is loading, approximate identifier matches are returned with a [STATUS:LOADING_FALLBACK] header."
+        description = "Find references to a symbol across the project with the semantic (Roslyn) layer: definitions, reads, writes, calls and implementations. Use it rather than a text search to find usages: it tells apart overloads and same-named members, and follows interfaces and overrides. Each line gives [KIND] path:line, the anchor of the containing member and the line text. Unity message methods and serialized fields get a note, since scenes and prefabs can use them without code references. Code in inactive #if branches cannot be resolved, so lines there that contain the name come last as [INACTIVE]; check them before renaming or changing a signature. While the semantic layer is loading, approximate identifier matches are returned with a [STATUS:LOADING_FALLBACK] header."
     )]
     async fn find_references(
         &self,
@@ -459,7 +459,7 @@ fn instructions(read_only: bool) -> String {
         ", and edit_symbol to change one member using its anchor and hash"
     };
     format!(
-        "Fast, token-light C# code navigation for Unity and .NET projects. Use search_symbols to find a type or member by name, search_pattern for text such as string literals, get_outline to list the types and members of a file or folder with their anchors (e.g. M:Game.Player.Move(Vector2)#a1b2c3), then get_symbol_body to read only the members you need{edit}. Use find_references to find callers, writes and implementations of a symbol, get_type_info for the type or resolved symbol at a position, and get_diagnostics for the compile errors of a file or folder. Output is one entry per line; lines starting with [WARN:...], [NOTE:...] or [STATUS:...] describe problems or caveats."
+        "Fast, token-light C# code navigation for Unity and .NET projects. Use search_symbols to find a type or member by name, search_pattern for text such as string literals and comments, get_outline to list the types and members of a file or folder with their anchors (e.g. M:Game.Player.Move(Vector2)#a1b2c3), then get_symbol_body to read only the members you need{edit}. Use find_references, not a text search, to find callers, writes and implementations of a symbol, get_type_info for the type or resolved symbol at a position, and get_diagnostics for the compile errors of a file or folder. Output is one entry per line; lines starting with [WARN:...], [NOTE:...] or [STATUS:...] describe problems or caveats."
     )
 }
 

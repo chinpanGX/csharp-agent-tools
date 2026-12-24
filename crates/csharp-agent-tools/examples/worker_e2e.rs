@@ -200,6 +200,7 @@ fn run() -> Result<(String, PathBuf), String> {
         first.get_or_insert(reply);
     }
     check_unity_diagnostics(&mut session, root)?;
+    check_unity_inactive(&mut session, root)?;
     let log = session.stop();
 
     let res = first.ok_or("no calls")?;
@@ -273,6 +274,36 @@ fn check_unity_diagnostics(session: &mut Session, root: &Path) -> Result<(), Str
         text.contains("[NOTE:TRUNCATED shown=1 total=2]") && text.matches("[ERROR]").count() == 1,
         "the limit was not applied",
     )
+}
+
+/// 無効な `#if` の中の行。表示する行は、ワーカーが返した位置からディスクの中身を読む。
+fn check_unity_inactive(session: &mut Session, root: &Path) -> Result<(), String> {
+    std::fs::write(
+        root.join("Assets/B.cs"),
+        format!("{B}#if UNITY_IOS\nclass Ios {{ void N() {{ new A().M(); }} }}\n#endif\n"),
+    )
+    .map_err(|e| e.to_string())?;
+    // 監視の通知が届くまで聞き直す
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let text = text_of(&session.call(
+            "find_references",
+            json!({"path":"Assets/A.cs","anchor":"M"}),
+        )?)?;
+        if text.contains("[NOTE:INACTIVE_MATCHES count=1 files=1 ")
+            && text.contains(
+                "\n[INACTIVE] Assets/B.cs:9 | - | class Ios { void N() { new A().M(); } }\n",
+            )
+        {
+            return Ok(());
+        }
+        if Instant::now() > deadline {
+            return Err(format!(
+                "the call in the inactive branch was not returned\n--- output ---\n{text}"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// .NET の E2E。fixture を複製して restore し、本物のワーカー(MSBuildWorkspace)で答えることを確かめる。

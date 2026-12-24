@@ -1,7 +1,7 @@
 //! find_references（第2層）。アンカーを位置に直してワーカーに聞き、結果を 1 行 1 件に整える。
 //! ワーカーがない・読み込み中・落ちたときは、第1層の識別子の一致で近似する（`[STATUS:LOADING_FALLBACK]`）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -94,6 +94,14 @@ struct WorkerResult {
     /// .NET: 読み直しの組み立て中なので、前の中身で答えた。
     #[serde(default)]
     reloading: bool,
+    /// 無効な `#if` の中で、シンボルと同じ名前がある行。ワーカーが探していなければ None。
+    inactive: Option<Vec<InactiveLine>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct InactiveLine {
+    path: String,
+    line: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -512,6 +520,15 @@ fn format_result(
             &[("note", format!("no references to {}", sym.display))],
         ));
     }
+    inactive_header(&mut res, result.inactive.as_deref());
+    let mut inactive = result.inactive.unwrap_or_default();
+    inactive.sort_by_cached_key(|l| (search::path_key(unity, &l.path), l.line));
+    refs.extend(inactive.into_iter().map(|l| WorkerRef {
+        path: l.path,
+        line: l.line,
+        column: 0,
+        kind: "inactive".to_string(),
+    }));
     let mut views: HashMap<String, Option<FileView>> = HashMap::new();
     for r in &refs {
         if res.is_full() {
@@ -568,6 +585,38 @@ fn format_result(
         }
     }
     res.render()
+}
+
+/// 無効な `#if` の中の行の注意。参照ではなく、名前の一致なので、件数とともに知らせる。
+fn inactive_header(res: &mut Response, lines: Option<&[InactiveLine]>) {
+    let Some(lines) = lines else {
+        res.header(header(
+            "NOTE",
+            "INACTIVE_NOT_SEARCHED",
+            &[(
+                "note",
+                "inactive #if branches were not searched for this symbol; use search_pattern"
+                    .to_string(),
+            )],
+        ));
+        return;
+    };
+    if lines.is_empty() {
+        return;
+    }
+    let files: HashSet<&str> = lines.iter().map(|l| l.path.as_str()).collect();
+    res.header(header(
+        "NOTE",
+        "INACTIVE_MATCHES",
+        &[
+            ("count", lines.len().to_string()),
+            ("files", files.len().to_string()),
+            (
+                "note",
+                "[INACTIVE] lines are in #if branches that are not compiled here; matched by name only, so some may be other symbols".to_string(),
+            ),
+        ],
+    ));
 }
 
 /// .NET の結果の注意: 古いかもしれない、探していない種類、捨てた・外した参照。
@@ -929,6 +978,65 @@ pub(crate) mod tests {
             out.contains("[NOTE:PREPROCESSOR inactive_branches=1 files=1"),
             "{out}"
         );
+    }
+
+    /// `Move` への参照と、無効な `#if` の中の行を返すワーカー。
+    async fn ask_with_inactive(limit: usize, inactive: serde_json::Value) -> String {
+        let mobile = "class Mobile\n{\n    void Run(Player p)\n    {\n#if MOBILE\n        p.Move(2); // 直す\n        p.Move(3);\n#endif\n    }\n}\n";
+        let (_d, mut ctx) = ctx_with(&[
+            ("Assets/Player.cs", PLAYER),
+            ("Assets/Other.cs", OTHER),
+            ("Assets/A/Mobile.cs", mobile),
+        ]);
+        let (w, _) = fake_worker(ready(), move |_| {
+            let mut r = move_result(false);
+            r["result"]["inactive"] = inactive.clone();
+            r
+        })
+        .await;
+        ctx.worker = Some(w);
+        let mut q = query("Move");
+        q.limit = limit;
+        find_references(Arc::new(ctx), q).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn lines_in_inactive_branches_follow_the_references() {
+        let lines = json!([
+            {"path": "Assets/A/Mobile.cs", "line": 6},
+            {"path": "Assets/A/Mobile.cs", "line": 7}
+        ]);
+        let out = ask_with_inactive(50, lines.clone()).await;
+        assert!(
+            out.contains("[NOTE:INACTIVE_MATCHES count=2 files=1 "),
+            "{out}"
+        );
+        let rows = body(&out);
+        assert_eq!(rows.len(), 5, "{out}");
+        assert!(rows[2].starts_with("[DEF] "), "{out}");
+        assert!(
+            rows[3].starts_with("[INACTIVE] Assets/A/Mobile.cs:6 | M:Mobile.Run(Player)#")
+                && rows[3].ends_with(" | p.Move(2); // 直す"),
+            "{out}"
+        );
+        // 上限で切れても、見出しの件数はすべての行を数える
+        let out = ask_with_inactive(4, lines).await;
+        assert!(
+            out.contains("[NOTE:INACTIVE_MATCHES count=2 files=1 "),
+            "{out}"
+        );
+        assert_eq!(body(&out).len(), 4, "{out}");
+        assert!(out.contains("(+1 more items omitted"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn inactive_notes_only_when_there_is_something_to_tell() {
+        let out = ask_with_inactive(50, json!([])).await;
+        assert!(!out.contains("INACTIVE"), "{out}");
+        // 名前で探せないシンボルと、この項目を返さない古いワーカー
+        let out = ask_with_inactive(50, json!(null)).await;
+        assert!(out.contains("[NOTE:INACTIVE_NOT_SEARCHED "), "{out}");
+        assert_eq!(body(&out).len(), 3, "{out}");
     }
 
     #[tokio::test]
