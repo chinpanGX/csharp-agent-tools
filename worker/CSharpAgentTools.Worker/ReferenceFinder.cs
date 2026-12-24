@@ -121,8 +121,7 @@ internal static class ReferenceFinder
                 outsideRoot.Add((file, start.Line, start.Character));
                 return;
             }
-            // 構文の層と同じく、obj/ の下の生成物(GlobalUsings.g.cs など)は返さない。Unity では今のまま
-            if (dotnet && rel.Split('/').SkipLast(1).Contains("obj", StringComparer.Ordinal))
+            if (dotnet && IsUnderObj(rel))
             {
                 generated.Add((rel, start.Line, start.Character));
                 return;
@@ -199,6 +198,9 @@ internal static class ReferenceFinder
         var inactive = await InactiveFinder.FindAsync(root, solution, dotnet, searched, sorted.Select(r => r.Path), ct);
         return new FindReferencesResult(Summarize(symbol), sorted, outsideRoot.Count, generated.Count, Inactive: inactive);
     }
+
+    /// <summary>構文の層と同じく、.NET では obj/ の下の生成物(GlobalUsings.g.cs など)を返さない。Unity では返す。</summary>
+    internal static bool IsUnderObj(string relativePath) => relativePath.Split('/').SkipLast(1).Contains("obj", StringComparer.Ordinal);
 
     static async Task<IReadOnlyCollection<(Location Location, string Kind)>> FindEachWithRoslynAsync(
         List<ISymbol> symbols, Dictionary<object, ISymbol> related, Solution solution, CancellationToken ct)

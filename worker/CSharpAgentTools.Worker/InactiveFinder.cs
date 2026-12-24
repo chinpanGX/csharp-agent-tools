@@ -39,7 +39,7 @@ internal static partial class InactiveFinder
             if (document.FilePath is not { } path
                 || await DisabledLinesAsync(document, names, token) is not { Count: > 0 } lines
                 || WorkspaceHost.RelativePath(root, path) is not { } relative
-                || (dotnet && DotnetLayout.IsExcludedUnder(root, path)))
+                || (dotnet && ReferenceFinder.IsUnderObj(relative)))
             {
                 return;
             }
@@ -93,7 +93,12 @@ internal static partial class InactiveFinder
     /// <summary>シンボルを定義するプロジェクトと、推移的にそれに依存するプロジェクト。private なら定義するプロジェクトだけ、DLL のシンボルならすべて。</summary>
     static IEnumerable<Project> ProjectsThatCanUse(ISymbol symbol, Solution solution)
     {
-        var defining = symbol.Locations.Where(l => l.IsInSource).Select(l => solution.GetDocument(l.SourceTree)?.Project).OfType<Project>().ToList();
+        // 宣言のファイルを含む、すべてのプロジェクト。symbol は 1 つのターゲットのものなので、そのプロジェクトだけでは、
+        // ほかのターゲットを参照するプロジェクトが漏れる
+        var defining = symbol.Locations.Where(l => l.IsInSource)
+            .SelectMany(l => solution.GetDocumentIdsWithFilePath(l.SourceTree!.FilePath))
+            .Select(id => solution.GetProject(id.ProjectId)!)
+            .Distinct().ToList();
         if (defining.Count == 0)
         {
             return solution.Projects;

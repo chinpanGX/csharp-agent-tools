@@ -520,6 +520,7 @@ fn format_result(
             &[("note", format!("no references to {}", sym.display))],
         ));
     }
+    let referenced: HashSet<String> = refs.iter().map(|r| r.path.clone()).collect();
     inactive_header(&mut res, result.inactive.as_deref());
     let mut inactive = result.inactive.unwrap_or_default();
     inactive.sort_by_cached_key(|l| (search::path_key(unity, &l.path), l.line));
@@ -561,10 +562,11 @@ fn format_result(
         ));
     }
     if dotnet {
-        // 読み込む構成は Debug だけ。無効な #if の分岐の中の参照は返らないので、表示したファイルにあれば知らせる
+        // 読み込む構成は Debug だけ。無効な #if の分岐の中の参照は返らないので、参照を表示したファイルにあれば知らせる
         let (branches, files) = views
-            .values()
-            .flatten()
+            .iter()
+            .filter(|(path, _)| referenced.contains(*path))
+            .filter_map(|(_, view)| view.as_ref())
             .filter_map(|v| v.symbols.as_ref())
             .map(|c| c.symbols.inactive_branches)
             .filter(|&n| n > 0)
@@ -1027,6 +1029,26 @@ pub(crate) mod tests {
         );
         assert_eq!(body(&out).len(), 4, "{out}");
         assert!(out.contains("(+1 more items omitted"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn the_preprocessor_note_counts_only_the_files_with_references() {
+        let (d, mut ctx) = dotnet_sample();
+        fs::write(
+            d.path().join("App/Mobile.cs"),
+            "#if MOBILE\nclass Mobile { void R(Player p) { p.Move(2); } }\n#endif\n",
+        )
+        .unwrap();
+        let (w, _) = fake_worker(ready(), |_| {
+            dotnet_result(json!({"inactive": [{"path": "App/Mobile.cs", "line": 2}]}))
+        })
+        .await;
+        ctx.worker = Some(w);
+        let out = find_references(Arc::new(ctx), dotnet_query())
+            .await
+            .unwrap();
+        assert!(out.contains("[INACTIVE] App/Mobile.cs:2 "), "{out}");
+        assert!(!out.contains("[NOTE:PREPROCESSOR"), "{out}");
     }
 
     #[tokio::test]
