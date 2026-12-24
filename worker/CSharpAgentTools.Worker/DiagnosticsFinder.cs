@@ -200,11 +200,8 @@ internal static class DiagnosticsFinder
         return run;
     }
 
-    static IEnumerable<string> LoadFailures(AnalyzerReference reference) => reference switch
-    {
-        UnresolvedAnalyzerReference => [Path.GetFileName(reference.FullPath ?? reference.Display ?? "(unknown)")],
-        _ => s_loadFailures.TryGetValue(reference, out var names) ? names.Keys : [],
-    };
+    static IEnumerable<string> LoadFailures(AnalyzerReference reference) =>
+        s_loadFailures.TryGetValue(reference, out var names) ? names.Keys : [];
 
     /// <summary>
     /// どの .cs を指定しても返せない場所なら、その説明(場所がなければ空)。指定すれば返せる場所なら null。

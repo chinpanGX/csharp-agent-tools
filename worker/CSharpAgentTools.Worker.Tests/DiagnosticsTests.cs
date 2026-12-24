@@ -320,6 +320,20 @@ public sealed class DiagnosticsTests : IDisposable
     }
 
     [Fact]
+    public async Task MissingAnalyzerDoesNotBreakTheReferenceSearchInDotnet()
+    {
+        using var probe = DotnetProbe.Create();
+        probe.Write("Directory.Build.props", "<Project><ItemGroup><Analyzer Include=\"$(MSBuildThisFileDirectory)Gone.dll\" /></ItemGroup></Project>");
+        Assert.Equal("ready", _host.LoadDotnet(probe.Root, [DotnetProbe.Slnx]).State);
+        var column = File.ReadAllLines(probe.Full("Lib/Base.cs"))[4].IndexOf("Run", StringComparison.Ordinal) + 1;
+
+        var r = await _host.FindReferencesAsync("Lib/Base.cs", 5, column, "all", CancellationToken.None);
+
+        Assert.Contains(r.References, x => x.Path == "App/Derived.cs");
+        Assert.Equal(["Gone.dll"], (await Get("Lib/Base.cs")).FailedAnalyzers);
+    }
+
+    [Fact]
     public async Task ErrorsOfGeneratorsFollowTheAdditionalFiles()
     {
         _p.Write("rules.txt", "ok");

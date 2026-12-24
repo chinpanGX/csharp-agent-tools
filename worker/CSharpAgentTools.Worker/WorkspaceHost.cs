@@ -45,7 +45,7 @@ public sealed class WorkspaceHost
     /// <param name="Layout">.NET で、読み込んだ時点のプロジェクトとフォルダの対応。</param>
     /// <param name="GeneratorOutput">.NET で、読み込んだ時点にソースジェネレーターの出力を持つプロジェクトがあるか(裏で調べる)。</param>
     /// <param name="Background">裏の調べ(<paramref name="GeneratorOutput"/>)の取り消し。読み直しで差し替えたら取り消す。</param>
-    /// <param name="MissingAnalyzers">Unity で、csproj に書いてあるのにディスクにないアナライザーの名前。</param>
+    /// <param name="MissingAnalyzers">csproj に書いてあるのにディスクにないアナライザーの名前。</param>
     sealed record State(
         Solution Solution,
         string Root,
@@ -266,14 +266,22 @@ public sealed class WorkspaceHost
                     0,
                     [$"reload failed ({status.Message}); still using the previous projects"]);
         }
-        foreach (var reference in solution.Projects.SelectMany(p => p.AnalyzerReferences))
+        // MSBuildWorkspace は、ない DLL を UnresolvedAnalyzerReference で入れる。残すと、Roslyn の参照の検索が例外で止まる
+        var missingAnalyzers = new Dictionary<ProjectId, IReadOnlyList<string>>();
+        foreach (var project in solution.Projects)
         {
-            DiagnosticsFinder.WatchLoadFailures(reference);
+            var missing = project.AnalyzerReferences.OfType<UnresolvedAnalyzerReference>().ToList();
+            missingAnalyzers[project.Id] = [.. missing.Select(r => Path.GetFileName(r.FullPath))];
+            solution = missing.Aggregate(solution, (s, r) => s.RemoveAnalyzerReference(project.Id, r));
+            foreach (var reference in project.AnalyzerReferences)
+            {
+                DiagnosticsFinder.WatchLoadFailures(reference);
+            }
         }
         var layout = DotnetLayout.Create(solution, root, before);
         var background = new CancellationTokenSource();
         Volatile.Write(ref _state, new State(
-            solution, root, null, status, Dotnet: true, layout, HasGeneratorOutputAsync(solution, background.Token), background));
+            solution, root, null, status, Dotnet: true, layout, HasGeneratorOutputAsync(solution, background.Token), background, missingAnalyzers));
         previous?.Background?.Cancel(); // 古い Solution のジェネレーターを動かし続けない
         _looseFiles.Clear();
         _removedDotnetFiles.Clear();
@@ -556,7 +564,7 @@ public sealed class WorkspaceHost
             infos.Sum(i => i.Documents.Count),
             missingReferences.Count,
             Limit(warnings));
-        // UnresolvedAnalyzerReference を入れると、Roslyn の参照の検索が例外で止まる。ないものは別に覚える
+        // UnresolvedAnalyzerReference を入れると、Roslyn の参照の検索が例外で止まるので、名前だけを覚える
         var missingAnalyzers = projects.ToDictionary(
             p => ids[p.Path], p => (IReadOnlyList<string>)[.. p.Analyzers.Where(a => !File.Exists(a)).Select(a => Path.GetFileName(a))]);
         return new State(solution, root, shape, status, MissingAnalyzers: missingAnalyzers);
