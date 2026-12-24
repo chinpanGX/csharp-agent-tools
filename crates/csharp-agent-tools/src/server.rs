@@ -145,7 +145,7 @@ pub struct DiagnosticsParams {
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct UnusedScriptsParams {
-    /// .cs file or folder to check, relative to the project root (default "Assets"). The whole project is always searched for uses.
+    /// .cs file or folder to check, under Assets or Packages (default "Assets"). The whole project is always searched for uses.
     pub path: Option<String>,
     /// Maximum number of scripts (default 50, max 200).
     pub limit: Option<usize>,
@@ -465,7 +465,7 @@ impl Server {
 
     #[tool(
         name = "find_unused_scripts",
-        description = "Unity scripts (MonoBehaviour and ScriptableObject classes) that no prefab, scene or other asset has and no code refers to. Deletes nothing. [UNUSED]: no use was found. [CHECK]: no use was found, but the script may be used by name; the line says where to look. Not seen: names inside asset data (Addressables keys, visual scripting) and other projects that use this one as a package. Semantic layer only: an error, never a guess, when it cannot answer."
+        description = "Unity scripts (MonoBehaviour and ScriptableObject classes) that no prefab, scene or other asset has and no code refers to. Deletes nothing. [UNUSED]: no use was found. [CHECK]: no use was found, but the script may be used by name or attribute, or assets could not be checked; the line says where to look. Not seen, so check before deleting: reflection over a base class or interface (GetTypes, IsSubclassOf), names inside asset data (visual scripting), and other projects that use this one as a package. Semantic layer only: an error, never a guess, when it cannot answer."
     )]
     async fn find_unused_scripts(
         &self,

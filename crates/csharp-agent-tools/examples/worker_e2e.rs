@@ -164,11 +164,14 @@ fn run() -> Result<(String, PathBuf), String> {
     let project = tempfile::tempdir().map_err(|e| e.to_string())?;
     let root = project.path();
     let mut compile = String::new();
-    for (path, text, in_csproj) in FILES {
+    for (i, (path, text, in_csproj)) in FILES.iter().enumerate() {
         let file = root.join(path);
         std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
         std::fs::write(&file, text).map_err(|e| e.to_string())?;
         if *in_csproj {
+            // Unity は、すべてのスクリプトに .meta を作る
+            let meta = format!("fileFormatVersion: 2\nguid: {i:032x}\n");
+            std::fs::write(root.join(format!("{path}.meta")), meta).map_err(|e| e.to_string())?;
             compile.push_str(&format!(
                 "    <Compile Include=\"{}\" />\n",
                 path.replace('/', "\\")

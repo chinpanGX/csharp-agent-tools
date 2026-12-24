@@ -9,10 +9,17 @@ namespace CSharpAgentTools.Worker;
 /// <param name="Path">宣言のファイル。聞かれたファイルのうちの 1 つ。</param>
 /// <param name="Line">クラスの名前の行(1 始まり)。</param>
 /// <param name="Files">アセットの中の GUID が、このクラスを指すファイル。聞かれていないファイルも入る。</param>
-/// <param name="Reason">使われているかもしれないときの手がかり。string、inactive、unresolved、attribute のどれか。なければ null。</param>
+/// <param name="Reason">使われているかもしれないときの手がかり。string、inactive、unresolved、not_in_project、attribute のどれか。なければ null。</param>
 /// <param name="At">手がかりの場所(<c>ファイル:行</c>)。attribute では属性の名前。</param>
 public sealed record UnusedScript(
     string Path, int Line, string Name, IReadOnlyList<string> Files, string? Reason = null, string? At = null);
+
+/// <param name="Files">調べるファイル(ルートからの相対)。</param>
+/// <param name="Attached">そのうち、アセットが GUID で使っているもの。</param>
+/// <param name="Sources">使っている場所を探す、プロジェクト全体の .cs。</param>
+/// <param name="ScriptNames">アセットが名前で使っているクラス(<c>Game.Outer+Inner</c>)。</param>
+public sealed record UnusedScriptsQuery(
+    IReadOnlyList<string> Files, IReadOnlyCollection<string> Attached, IReadOnlyList<string> Sources, IReadOnlyCollection<string> ScriptNames);
 
 /// <param name="Checked">調べたスクリプトの数。</param>
 /// <param name="InAssets">アセットが使っているスクリプトの数。</param>
@@ -43,14 +50,11 @@ internal static class UnusedScriptFinder
         public bool Declares(string file, int position) => _declarations.Any(d => d.Path == file && d.Span.Contains(position));
     }
 
-    /// <param name="files">調べるファイル(ルートからの相対)。</param>
-    /// <param name="attached">そのうち、アセットが使っているもの。</param>
-    public static async Task<UnusedScriptsResult> FindAsync(
-        string root, Solution solution, IReadOnlyList<string> files, IReadOnlyCollection<string> attached, CancellationToken ct)
+    public static async Task<UnusedScriptsResult> FindAsync(string root, Solution solution, UnusedScriptsQuery query, CancellationToken ct)
     {
         var documents = new List<(string Path, Document Document)>();
         var notInProject = new List<string>();
-        foreach (var path in files.Distinct(StringComparer.Ordinal))
+        foreach (var path in query.Files.Distinct(StringComparer.Ordinal))
         {
             var ids = WorkspaceHost.DocumentIds(solution, WorkspaceHost.FullPath(root, path));
             if (ids.Count == 0)
@@ -66,7 +70,9 @@ internal static class UnusedScriptFinder
         await Precompiler.CompileAsync(solution, projects.Select(p => p.Id), ct);
 
         var scripts = await ScriptsAsync(root, solution, documents, ct);
-        var inAssets = scripts.RemoveAll(s => s.Files.Any(attached.ToHashSet(StringComparer.OrdinalIgnoreCase).Contains));
+        var attached = query.Attached.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var named = query.ScriptNames.ToHashSet(StringComparer.Ordinal);
+        var inAssets = scripts.RemoveAll(s => s.Files.Any(attached.Contains) || named.Contains(UnityScripts.MetadataName(s.Type)));
         foreach (var s in scripts)
         {
             s.Used = RunsByAttribute(s.Type);
@@ -79,6 +85,7 @@ internal static class UnusedScriptFinder
             searched.AddRange(await project.GetSourceGeneratedDocumentsAsync(ct));
         }
         await SearchAsync(root, solution, scripts, searched, ct);
+        await SearchOutsideProjectsAsync(root, solution, scripts, query.Sources, ct);
 
         var unused = scripts.Where(s => !s.Used)
             .OrderBy(s => s.Path, StringComparer.OrdinalIgnoreCase)
@@ -141,13 +148,18 @@ internal static class UnusedScriptFinder
         || type.GetMembers().OfType<IMethodSymbol>().SelectMany(m => m.GetAttributes()).Any(a =>
             IsIn(a.AttributeClass, "UnityEditor") || a.AttributeClass?.ToDisplayString() == "UnityEngine.RuntimeInitializeOnLoadMethodAttribute");
 
+    static bool IsUnfamiliar(AttributeData a) =>
+        !IsIn(a.AttributeClass, "System") && !IsIn(a.AttributeClass, "UnityEngine") && !IsIn(a.AttributeClass, "UnityEditor");
+
+    static bool IsPreserve(AttributeData a) => a.AttributeClass?.Name == "PreserveAttribute";
+
     static UnusedScript ToResult(Script s)
     {
         var name = s.Type.ToDisplayString();
-        // 属性を手がかりにクラスを探して使う仕組みがある
-        var attribute = s.Type.GetAttributes()
-            .Select(a => a.AttributeClass)
-            .FirstOrDefault(a => !IsIn(a, "System") && !IsIn(a, "UnityEngine") && !IsIn(a, "UnityEditor"));
+        // 属性を手がかりにクラスや static のメソッドを探して使う仕組みがある。Preserve は、リフレクションで使うという印
+        var attribute = s.Type.GetAttributes().Where(a => IsUnfamiliar(a) || IsPreserve(a))
+            .Concat(s.Type.GetMembers().SelectMany(m => m.GetAttributes().Where(a => IsPreserve(a) || (m is IMethodSymbol { IsStatic: true } && IsUnfamiliar(a)))))
+            .FirstOrDefault()?.AttributeClass;
         if (attribute is not null)
         {
             return new UnusedScript(s.Path, s.Line, name, s.Files, "attribute", attribute.ToDisplayString());
@@ -245,6 +257,41 @@ internal static class UnusedScriptFinder
                     }
                 }
             }
+        });
+    }
+
+    /// <summary>
+    /// 読み込んだどのプロジェクトにもない .cs の中で、名前を探す。csproj が古いときや、Unity が csproj を作らないアセンブリのファイルで、
+    /// 型は決められない。
+    /// </summary>
+    static async Task SearchOutsideProjectsAsync(string root, Solution solution, List<Script> scripts, IReadOnlyList<string> sources, CancellationToken ct)
+    {
+        var byName = scripts.Where(s => !s.Used).ToLookup(s => s.Type.Name, StringComparer.Ordinal);
+        var outside = sources.Where(p => WorkspaceHost.DocumentIds(solution, WorkspaceHost.FullPath(root, p)).Count == 0);
+        await Parallel.ForEachAsync(outside, ct, (path, _) =>
+        {
+            SourceText source;
+            try
+            {
+                source = WorkspaceHost.ReadText(WorkspaceHost.FullPath(root, path));
+            }
+            catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return ValueTask.CompletedTask; // 一覧を作ったあとに消えた
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                throw new RpcException(RpcException.RequestFailed, $"cannot read a file: {e.Message}");
+            }
+            var text = source.ToString();
+            foreach (var word in Words(text))
+            {
+                foreach (var s in byName[text[word]])
+                {
+                    s.Hints.Add(("not_in_project", path, source.Lines.GetLineFromPosition(word.Start.Value).LineNumber + 1));
+                }
+            }
+            return ValueTask.CompletedTask;
         });
     }
 

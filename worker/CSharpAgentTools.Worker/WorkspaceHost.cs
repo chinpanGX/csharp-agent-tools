@@ -633,7 +633,7 @@ public sealed class WorkspaceHost
         }
     }
 
-    static SourceText ReadText(string path) => SourceText.From(File.ReadAllText(path, Encoding.UTF8), Encoding.UTF8);
+    internal static SourceText ReadText(string path) => SourceText.From(File.ReadAllText(path, Encoding.UTF8), Encoding.UTF8);
 
     /// <summary>
     /// ファイルの変更を反映する（パスはルートからの相対）。
@@ -960,12 +960,10 @@ public sealed class WorkspaceHost
     }
 
     /// <summary>アセットからもコードからも使われていない Unity のスクリプト。前に届いた変更を待ってから答える。</summary>
-    /// <param name="attached">アセットが使っているファイル。</param>
-    public async Task<UnusedScriptsResult> FindUnusedScriptsAsync(
-        IReadOnlyList<string> files, IReadOnlyCollection<string> attached, CancellationToken ct)
+    public async Task<UnusedScriptsResult> FindUnusedScriptsAsync(UnusedScriptsQuery query, CancellationToken ct)
     {
         var (state, _) = await CurrentAsync(ct);
-        return await UnusedScriptFinder.FindAsync(state.Root, state.Solution, files, attached, ct);
+        return await UnusedScriptFinder.FindAsync(state.Root, state.Solution, query, ct);
     }
 
     /// <summary>ある位置の式の型と、名前の解決先。<see cref="FindReferencesAsync"/> と同じく、前に届いた変更を待ってから答える。</summary>

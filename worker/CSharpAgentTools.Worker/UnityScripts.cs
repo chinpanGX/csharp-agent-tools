@@ -6,7 +6,7 @@ using Microsoft.CodeAnalysis.FindSymbols;
 namespace CSharpAgentTools.Worker;
 
 /// <param name="Name">Unity がイベントの相手を書く形の名前(<c>Game.Outer+Inner</c>)。</param>
-/// <param name="Files">アセットの中の GUID が、このクラスを指すファイル。</param>
+/// <param name="Files">アセットの中の GUID が、このクラスを指すファイル。GUID で指せないクラスでは空。</param>
 public sealed record ScriptType(string Name, IReadOnlyList<string> Files);
 
 /// <summary>Unity のアセットの中で探すもの。アセットは Rust が読む。</summary>
@@ -23,6 +23,7 @@ internal static class UnityScripts
     /// <summary>
     /// アセットの中の GUID が <paramref name="type"/> を指すファイル(ルートからの相対)。GUID はファイルごとに 1 つなので、
     /// ファイルと同じ名前のスクリプトがあれば、そのスクリプトだけを指す。なければ、ファイルの中のどれかは決められないので、すべてを指すとみなす。
+    /// 抽象クラスとジェネリックのクラスはアセットに付かないので、同じ名前でも、ほかのスクリプトを指すことがあるとみなす。
     /// </summary>
     public static async Task<IReadOnlyList<string>> FilesAsync(string root, Solution solution, INamedTypeSymbol type, CancellationToken ct)
     {
@@ -30,7 +31,7 @@ internal static class UnityScripts
         foreach (var tree in type.DeclaringSyntaxReferences.Select(r => r.SyntaxTree))
         {
             if (WorkspaceHost.RelativePath(root, tree.FilePath) is { } path && solution.GetDocument(tree) is { } document
-                && (HasNameOf(path, type) || !await HasScriptWithItsNameAsync(document, path, ct)))
+                && ((HasNameOf(path, type) && CanBeAttached(type)) || !await HasScriptWithItsNameAsync(document, path, ct)))
             {
                 files.Add(path);
             }
@@ -40,12 +41,14 @@ internal static class UnityScripts
 
     public static bool HasNameOf(string path, INamedTypeSymbol type) => Path.GetFileNameWithoutExtension(path) == type.Name;
 
+    static bool CanBeAttached(INamedTypeSymbol type) => type is { IsAbstract: false, IsGenericType: false };
+
     static async Task<bool> HasScriptWithItsNameAsync(Document document, string path, CancellationToken ct)
     {
         var name = Path.GetFileNameWithoutExtension(path);
         foreach (var declaration in Classes((await document.GetSyntaxRootAsync(ct))!).Where(c => c.Identifier.ValueText == name))
         {
-            if ((await document.GetSemanticModelAsync(ct))!.GetDeclaredSymbol(declaration, ct) is { } type && IsScript(type))
+            if ((await document.GetSemanticModelAsync(ct))!.GetDeclaredSymbol(declaration, ct) is { } type && IsScript(type) && CanBeAttached(type))
             {
                 return true;
             }
@@ -72,8 +75,8 @@ internal static class UnityScripts
             case INamedTypeSymbol type when kind == "all":
                 types[ReferenceFinder.Key(type)] = type;
                 break;
-            // イベントは引数を 1 つまで渡せる
-            case IMethodSymbol { MethodKind: MethodKind.Ordinary, IsStatic: false, IsGenericMethod: false, Parameters.Length: <= 1 } when kind is "all" or "calls":
+            // UnityEvent は引数を 4 つまで渡せる
+            case IMethodSymbol { MethodKind: MethodKind.Ordinary, IsStatic: false, IsGenericMethod: false, Parameters.Length: <= 4 } when kind is "all" or "calls":
                 method = symbol.Name;
                 break;
             case IPropertySymbol { IsStatic: false, IsIndexer: false, SetMethod: { DeclaredAccessibility: Accessibility.Public } setter } when kind is "all" or "writes":
@@ -103,9 +106,7 @@ internal static class UnityScripts
         {
             scripts.Add(new ScriptType(MetadataName(type), await FilesAsync(root, solution, type, ct)));
         }
-        return scripts.Any(s => s.Files.Count > 0)
-            ? new AssetSearch([.. scripts.OrderBy(s => s.Name, StringComparer.Ordinal)], method)
-            : null;
+        return scripts.Count > 0 ? new AssetSearch([.. scripts.OrderBy(s => s.Name, StringComparer.Ordinal)], method) : null;
     }
 
     static bool IsStrictBase(INamedTypeSymbol type, INamedTypeSymbol derived)
@@ -120,7 +121,8 @@ internal static class UnityScripts
         return false;
     }
 
-    static string MetadataName(INamedTypeSymbol type) =>
+    /// <summary>Unity がアセットに書く形の名前(<c>Game.Outer+Inner</c>)。</summary>
+    public static string MetadataName(INamedTypeSymbol type) =>
         type.ContainingType is { } outer ? $"{MetadataName(outer)}+{type.MetadataName}"
         : type.ContainingNamespace.IsGlobalNamespace ? type.MetadataName
         : $"{type.ContainingNamespace.ToDisplayString()}.{type.MetadataName}";

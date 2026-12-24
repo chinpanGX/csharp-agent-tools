@@ -16,7 +16,8 @@ public class AssetSearchTests : IDisposable
                 public float Speed { get; set; }
                 public float Fixed { get; private set; }
                 public virtual void Hit(int damage) {}
-                public void Two(int a, int b) {}
+                public void Four(int a, int b, int c, int d) {}
+                public void Five(int a, int b, int c, int d, int e) {}
                 public static void Shared() {}
                 public class Part : ScriptableObject { public void Break() {} }
             }
@@ -69,16 +70,39 @@ public class AssetSearchTests : IDisposable
     }
 
     [Theory]
-    [InlineData("Helper")]
-    [InlineData("Part")]
     [InlineData("Plain")]
     [InlineData("IHit")]
     [InlineData("hp")]
-    [InlineData("Two")]
+    [InlineData("Five")]
     [InlineData("Shared")]
     [InlineData("Fixed")]
     public async Task SymbolsThatNoAssetCanUseAreNotLookedFor(string name) =>
         Assert.Null(await Search(EnemyPath, name));
+
+    /// <summary>ファイルの GUID が指さないスクリプトは、アセットの中に名前で書かれることがある。</summary>
+    [Fact]
+    public async Task ScriptsWithoutAFileOfTheirOwnAreLookedForByName()
+    {
+        Assert.Equal("Game.Helper= | ", await Search(EnemyPath, "Helper"));
+        Assert.Equal("Game.Enemy+Part= | ", await Search(EnemyPath, "Part"));
+    }
+
+    [Fact]
+    public async Task EventsPassUpToFourArguments() =>
+        Assert.EndsWith(" | Four", await Search(EnemyPath, "Four"));
+
+    [Theory]
+    [InlineData("Generic<T>", "IntSlot : Generic<int>")]
+    [InlineData("Abstract", "Concrete : Abstract")]
+    public async Task AClassThatCannotBeAttachedDoesNotOwnTheFileAlone(string first, string second)
+    {
+        var name = first.Split('<')[0];
+        var path = $"Assets/{name}.cs";
+        _p.Write(path, $"public {(name == "Abstract" ? "abstract " : "")}class {first} : UnityEngine.MonoBehaviour {{}}\npublic class {second} {{}}");
+        _p.Csproj("Slots", [path]);
+        _host.Load(_p.Root);
+        Assert.Equal($"{second.Split(' ')[0]}={path} | ", await Search(path, second.Split(' ')[0]));
+    }
 
     [Fact]
     public async Task MethodsOfPlainClassesAreNotLookedFor() => Assert.Null(await Search(EnemyPath, "Hit(int", 3));

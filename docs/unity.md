@@ -17,7 +17,8 @@
 - 読めるのは、テキスト形式のアセットだけです。形式は **Project Settings > Editor > Asset Serialization** で決まります。`Force Text` にしてください
 - テキスト形式でないアセットがあると、`[NOTE:ASSETS_NOT_READ]` が付きます。`Force Text` でも、Unity がバイナリで書くアセットがあります（地形のデータなど）
 - 最初に呼んだときに、すべてのアセットを読みます。2 回目からは、変わったファイルだけを読みます
-- スクリプトの `.meta` がないと、アセットの参照は見つかりません。`.meta` は Unity が作ります
+- スクリプトの `.meta` がないと、アセットの参照は見つかりません。そのときは `[WARN:ASSETS_UNREADABLE]` か `[CHECK]` で知らせます。`.meta` は Unity が作ります
+- シンボリックリンクとジャンクションの中のアセットは読みません。これも `[WARN:ASSETS_UNREADABLE]` で知らせます
 
 ## 書き込める範囲
 

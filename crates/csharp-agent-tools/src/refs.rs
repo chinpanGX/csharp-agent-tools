@@ -520,7 +520,7 @@ fn format_result(
         .assets
         .map(|t| assets::find(ctx, &t))
         .unwrap_or_default();
-    assets::not_read_header(&mut res, &assets.not_read);
+    assets::missed_headers(&mut res, &assets.missed);
     if !assets.rows.is_empty() {
         res.header(header(
             "NOTE",

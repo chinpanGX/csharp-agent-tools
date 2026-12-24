@@ -426,10 +426,24 @@ struct UnusedScript {
 pub async fn find_unused_scripts(ctx: Arc<Context>, q: UnusedQuery) -> Result<String, String> {
     let c = ctx.clone();
     let path = q.path.clone();
-    let (files, attached, not_read) = tokio::task::spawn_blocking(move || {
+    let (files, sources, used) = tokio::task::spawn_blocking(move || {
         let files = diagnosed_files(&c, &path)?;
-        let (attached, not_read) = assets::used_scripts(&c, &files);
-        Ok::<_, String>((files, attached, not_read))
+        // ほかのフォルダのアセットは読まないので、使われていないと言えない
+        if !files.iter().all(|f| is_in_assets_or_packages(f)) {
+            return Err(format!("path must be under Assets or Packages: {path}"));
+        }
+        let mut sources = Vec::new();
+        for top in ["Assets", "Packages"] {
+            let dir = c.guard.root().join(top);
+            c.files_under(
+                &dir,
+                &|n| n.to_ascii_lowercase().ends_with(".cs"),
+                &mut sources,
+            );
+        }
+        let sources: Vec<String> = sources.iter().map(|f| c.guard.display(&f.path)).collect();
+        let used = assets::used_scripts(&c, &files);
+        Ok((files, sources, used))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -441,7 +455,7 @@ pub async fn find_unused_scripts(ctx: Arc<Context>, q: UnusedQuery) -> Result<St
     let answer = ask(
         &ctx,
         "findUnusedScripts",
-        json!({ "files": files, "attached": attached }),
+        json!({ "files": files, "attached": used.files, "sources": sources, "scriptNames": used.names }),
         &q.path,
         q.wait_for_ready,
     )
@@ -455,14 +469,25 @@ pub async fn find_unused_scripts(ctx: Arc<Context>, q: UnusedQuery) -> Result<St
         ));
     }
     state_headers(&mut res, answer.degraded, false);
-    assets::not_read_header(&mut res, &not_read);
+    assets::missed_headers(&mut res, &used.missed);
     not_checked_header(&mut res, &r.not_in_project);
-    tokio::task::spawn_blocking(move || format_unused(&ctx, res, r, &files))
+    tokio::task::spawn_blocking(move || format_unused(&ctx, res, r, &files, used.without_guid))
         .await
         .map_err(|e| e.to_string())
 }
 
-fn format_unused(ctx: &Context, mut res: Response, r: UnusedResult, asked: &[String]) -> String {
+fn is_in_assets_or_packages(path: &str) -> bool {
+    let top = path.split('/').next().unwrap_or("");
+    top.eq_ignore_ascii_case("Assets") || top.eq_ignore_ascii_case("Packages")
+}
+
+fn format_unused(
+    ctx: &Context,
+    mut res: Response,
+    r: UnusedResult,
+    asked: &[String],
+    mut without_guid: Vec<String>,
+) -> String {
     // partial のクラスには、聞いた範囲の外のファイルもある。そのファイルをアセットが使っていないかも確かめる
     let others: Vec<String> = r
         .scripts
@@ -471,14 +496,22 @@ fn format_unused(ctx: &Context, mut res: Response, r: UnusedResult, asked: &[Str
         .filter(|f| !asked.contains(f))
         .cloned()
         .collect();
-    let used = match others.is_empty() {
-        true => Vec::new(),
-        false => assets::used_scripts(ctx, &others).0,
-    };
-    let (in_assets, rest): (Vec<_>, Vec<_>) = r
+    let mut used = Vec::new();
+    if !others.is_empty() {
+        let found = assets::used_scripts(ctx, &others);
+        used = found.files;
+        without_guid.extend(found.without_guid);
+    }
+    let (in_assets, mut rest): (Vec<_>, Vec<_>) = r
         .scripts
         .into_iter()
         .partition(|s| s.files.iter().any(|f| used.contains(f)));
+    for s in rest.iter_mut().filter(|s| s.reason.is_none()) {
+        if let Some(f) = s.files.iter().find(|f| without_guid.contains(f)) {
+            s.at = Some(format!("{f}.meta"));
+            s.reason = Some("no_meta".to_string());
+        }
+    }
     let (unused, check): (Vec<_>, Vec<_>) = rest.into_iter().partition(|s| s.reason.is_none());
     res.header(header(
         "NOTE",
@@ -510,6 +543,12 @@ fn format_unused(ctx: &Context, mut res: Response, r: UnusedResult, asked: &[Str
             None => None,
             Some("string") => Some(format!("the name is in a string: {at}")),
             Some("inactive") => Some(format!("the name is in an inactive #if branch: {at}")),
+            Some("not_in_project") => Some(format!(
+                "the name is in a file outside the loaded projects: {at}"
+            )),
+            Some("no_meta") => Some(format!(
+                "assets were not checked, its .meta file cannot be read: {at}"
+            )),
             Some("unresolved") => Some(format!("the name could not be resolved: {at}")),
             Some("attribute") => Some(format!("code may find it by its attribute: {at}")),
             Some(other) => Some(format!("{other}: {at}")),
@@ -844,6 +883,10 @@ mod tests {
                 ),
             ),
             ("Binary.asset", "\0".to_string()),
+            (
+                "ByName.asset",
+                "%YAML 1.1\n--- !u!114 &1\nMonoBehaviour:\n  m_Script: {fileID: 0}\n  m_Name: \n  m_EditorClassIdentifier: Game::Game.ByName\n".to_string(),
+            ),
         ] {
             std::fs::write(d.path().join("Assets").join(path), text).unwrap();
         }
@@ -857,12 +900,13 @@ mod tests {
                    "files": ["Assets/Other.cs"], "reason": reason, "at": at})
         };
         let reply = json!({"result": {
-            "checked": 9, "inAssets": 1, "inCode": 3, "notInProject": ["Assets/New.cs"],
+            "checked": 10, "inAssets": 1, "inCode": 3, "notInProject": ["Assets/New.cs"],
             "scripts": [
                 script(1, "Game.Other", json!("string"), "Assets/A.cs:2"),
                 script(1, "Other", json!("inactive"), "Assets/A|B.cs:3"),
                 script(1, "Other", json!("unresolved"), "Assets/A.cs:4"),
                 script(1, "Other", json!("attribute"), "Lib.Register"),
+                script(1, "Other", json!("not_in_project"), "Assets/B.cs:5"),
                 script(1, "Other", json!(null), ""),
             ]
         }});
@@ -887,22 +931,24 @@ mod tests {
             [
                 "[NOTE:ASSETS_NOT_READ count=1 paths=\"Assets/Binary.asset\" note=\"not saved as text, so scripts used there are not known\"]".to_string(),
                 "[WARN:NOT_CHECKED files=1 paths=\"Assets/New.cs\"]".to_string(),
-                "[NOTE:SCRIPTS checked=9 in_assets=1 in_code=3 unused=1 check=4]".to_string(),
+                "[NOTE:SCRIPTS checked=10 in_assets=1 in_code=3 unused=1 check=5]".to_string(),
                 format!("[UNUSED] {place}"),
                 format!("[CHECK] {place} | the name is in a string: Assets/A.cs:2"),
                 format!("[CHECK] {place} | the name is in an inactive #if branch: Assets/A\\|B.cs:3"),
                 format!("[CHECK] {place} | the name could not be resolved: Assets/A.cs:4"),
                 format!("[CHECK] {place} | code may find it by its attribute: Lib.Register"),
+                format!("[CHECK] {place} | the name is in a file outside the loaded projects: Assets/B.cs:5"),
             ]
         );
         assert_eq!(seen.lock().unwrap()[0]["method"], "findUnusedScripts");
         assert_eq!(
             seen.lock().unwrap()[0]["params"],
-            json!({"files": ["Assets/Other.cs", "Assets/Player.cs"], "attached": ["Assets/Player.cs"]})
+            json!({"files": ["Assets/Other.cs", "Assets/Player.cs"], "attached": ["Assets/Player.cs"],
+                   "sources": ["Assets/Other.cs", "Assets/Player.cs"], "scriptNames": ["Game.ByName"]})
         );
         let out = find_unused_scripts(ctx, unused("Assets", 1)).await.unwrap();
-        assert!(out.contains("unused=1 check=4]"), "{out}");
-        assert!(out.contains("(+4 more items omitted"), "{out}");
+        assert!(out.contains("unused=1 check=5]"), "{out}");
+        assert!(out.contains("(+5 more items omitted"), "{out}");
     }
 
     /// partial のクラスの、聞かれていないほうのファイルがアセットで使われている。
@@ -929,6 +975,40 @@ mod tests {
             out,
             "[NOTE:SCRIPTS checked=1 in_assets=1 in_code=0 unused=0 check=0]\n"
         );
+    }
+
+    #[tokio::test]
+    async fn a_script_without_a_meta_file_is_only_a_script_to_check() {
+        let (d, mut ctx) = project_with_a_prefab();
+        std::fs::remove_file(d.path().join("Assets/Binary.asset")).unwrap();
+        std::fs::remove_file(d.path().join("Assets/Other.cs.meta")).unwrap();
+        let (w, _) = fake_worker(ready(), |_| {
+            json!({"result": {"checked": 1, "inAssets": 0, "inCode": 0, "notInProject": [],
+                "scripts": [{"path": "Assets/Other.cs", "line": 1, "name": "Other", "files": ["Assets/Other.cs"]}]}})
+        })
+        .await;
+        ctx.worker = Some(w);
+        let out = find_unused_scripts(Arc::new(ctx), unused("Assets", 50))
+            .await
+            .unwrap();
+        assert!(out.contains(" unused=0 check=1]"), "{out}");
+        assert!(
+            out.contains(
+                " | assets were not checked, its .meta file cannot be read: Assets/Other.cs.meta\n"
+            ),
+            "{out}"
+        );
+    }
+
+    #[tokio::test]
+    async fn scripts_of_packages_whose_assets_are_not_read_are_refused() {
+        let (d, ctx) = sample();
+        let folder = d.path().join("Library/PackageCache/com.example.y@1.0.0");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("Y.cs"), "class Y {}").unwrap();
+        let q = unused("Library/PackageCache/com.example.y@1.0.0", 50);
+        let e = find_unused_scripts(Arc::new(ctx), q).await.unwrap_err();
+        assert!(e.contains("must be under Assets or Packages"), "{e}");
     }
 
     #[tokio::test]

@@ -8,6 +8,7 @@ public class UnusedScriptTests : IDisposable
         namespace UnityEngine
         {
             public class RuntimeInitializeOnLoadMethodAttribute : System.Attribute {}
+            namespace Scripting { public class PreserveAttribute : System.Attribute {} }
             public class AddComponentMenu : System.Attribute { public AddComponentMenu(string name) {} }
         }
         namespace UnityEditor
@@ -34,12 +35,13 @@ public class UnusedScriptTests : IDisposable
     void Script(string name, string body = "", string attributes = "", string file = "") =>
         Write($"Assets/{(file == "" ? name : file)}.cs", $"using UnityEngine;\n{attributes}\npublic class {name} : MonoBehaviour {{ {body} }}\n");
 
-    async Task<UnusedScriptsResult> Find(string[]? attached = null, string[]? files = null)
+    async Task<UnusedScriptsResult> Find(string[]? attached = null, string[]? files = null, string[]? sources = null, string[]? names = null)
     {
         _p.Csproj("Core", _files, extraHintPaths: [s_extraDll.Value]);
         var host = new WorkspaceHost();
         host.Load(_p.Root);
-        return await host.FindUnusedScriptsAsync(files ?? [.. _files], attached ?? [], CancellationToken.None);
+        return await host.FindUnusedScriptsAsync(
+            new UnusedScriptsQuery(files ?? [.. _files], attached ?? [], sources ?? [.. _files], names ?? []), CancellationToken.None);
     }
 
     static string Show(UnusedScriptsResult r) =>
@@ -120,6 +122,47 @@ public class UnusedScriptTests : IDisposable
             Assets/Registered.cs:3 Registered (attribute: RegisterAttribute)
             """.ReplaceLineEndings("\n"),
             Show(await Find()));
+    }
+
+    /// <summary>クラスを探すコードが、使う側ではなく付ける側に印を求める仕組み。</summary>
+    [Fact]
+    public async Task AttributesThatAskToKeepOrRegisterAScriptAreAReason()
+    {
+        Write("Assets/Command.cs", "public class Command : System.Attribute {}");
+        Script("Kept", attributes: "[UnityEngine.Scripting.Preserve]");
+        Script("KeptMember", "[UnityEngine.Scripting.Preserve] void Awake() {}");
+        Script("Console", "[Command] static void God() {}");
+        Script("Button", "[Command] void God() {}"); // インスタンスのメソッドは、スクリプトが使われてから呼ばれる
+        Assert.Equal(
+            """
+            Assets/Button.cs:3 Button
+            Assets/Console.cs:3 Console (attribute: Command)
+            Assets/Kept.cs:3 Kept (attribute: UnityEngine.Scripting.PreserveAttribute)
+            Assets/KeptMember.cs:3 KeptMember (attribute: UnityEngine.Scripting.PreserveAttribute)
+            """.ReplaceLineEndings("\n"),
+            Show(await Find()));
+    }
+
+    /// <summary>csproj が古いときと、Unity が csproj を作らないアセンブリのファイル。</summary>
+    [Fact]
+    public async Task ANameInAFileOutsideTheProjectsIsAReason()
+    {
+        Script("Used");
+        Script("Old");
+        _p.Write("Assets/Other/New.cs", "class New\n{\n    Used u; int Older;\n}");
+        string[] sources = ["Assets/Used.cs", "Assets/Old.cs", "Assets/Other/New.cs", "Assets/Deleted.cs"];
+        Assert.Equal(
+            "Assets/Old.cs:3 Old\nAssets/Used.cs:3 Used (not_in_project: Assets/Other/New.cs:3)",
+            Show(await Find(files: ["Assets/Used.cs", "Assets/Old.cs"], sources: sources)));
+    }
+
+    [Fact]
+    public async Task ScriptsThatAnAssetNamesAreOnTheAsset()
+    {
+        Write("Assets/Pair.cs", "namespace N { public class Pair : UnityEngine.MonoBehaviour { public class In : UnityEngine.ScriptableObject {} } public class Other : UnityEngine.MonoBehaviour {} }");
+        var r = await Find(names: ["N.Other", "N.Pair+In", "Pair"]);
+        Assert.Equal("Assets/Pair.cs:1 N.Pair", Show(r));
+        Assert.Equal(2, r.InAssets);
     }
 
     [Fact]

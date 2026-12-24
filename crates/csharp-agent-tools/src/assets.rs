@@ -5,7 +5,7 @@
 //! 行を作るときは、当たったアセットだけを読み直す。
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
@@ -124,16 +124,41 @@ pub struct AssetTarget {
 
 #[derive(Debug, Deserialize)]
 pub struct ScriptType {
+    /// `Game.Outer+Inner` の形。
     pub name: String,
-    /// GUID がこのクラスを指すファイル。
+    /// GUID がこのクラスを指すファイル。GUID で指せないクラスでは空。
     pub files: Vec<String>,
+}
+
+/// 調べられなかったもの。使っている場所が漏れうるので、必ず知らせる。
+#[derive(Debug, Default)]
+pub struct Missed {
+    /// バイナリ形式のアセット。
+    pub binary: Vec<String>,
+    /// 開けなかったファイルと、リンクのフォルダ。
+    pub unreadable: Vec<String>,
 }
 
 #[derive(Debug, Default)]
 pub struct Found {
     pub rows: Vec<String>,
-    /// バイナリ形式なので読めなかったアセット。
-    pub not_read: Vec<String>,
+    pub missed: Missed,
+}
+
+pub struct Used {
+    /// 聞かれたファイルのうち、アセットが GUID で参照しているもの。
+    pub files: Vec<String>,
+    /// アセットが名前で参照しているクラス。
+    pub names: Vec<String>,
+    /// 聞かれたファイルのうち、GUID が分からないもの。
+    pub without_guid: Vec<String>,
+    pub missed: Missed,
+}
+
+struct Scan {
+    /// パスの順。
+    assets: Vec<(PathBuf, Arc<Indexed>)>,
+    missed: Missed,
 }
 
 struct Indexed {
@@ -146,8 +171,11 @@ enum Content {
     /// Unity のアセットではない。
     Other,
     Binary,
+    Unreadable,
     Text {
         scripts: Vec<Guid>,
+        /// GUID を書かずに名前で参照しているクラス。
+        names: Vec<String>,
         events: Vec<String>,
     },
 }
@@ -171,13 +199,30 @@ impl AssetIndex {
     }
 }
 
-/// `Assets/` と `Packages/` のアセット（パスの順）。変わったファイルだけを読み直す。
-fn indexed(ctx: &Context) -> Vec<(PathBuf, Arc<Indexed>)> {
-    let mut files = Vec::new();
+/// 項目を同時に処理する。大きいファイルのものは、1 つずつ処理する。順番は変わる。
+fn par_by_size<T: Sync, R: Send>(
+    items: Vec<T>,
+    len: impl Fn(&T) -> u64,
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<(T, R)> {
+    let (large, small): (Vec<_>, Vec<_>) = items.into_iter().partition(|i| len(i) > LARGE);
+    let done = par_map(&small, &f);
+    let mut out: Vec<_> = small.into_iter().zip(done).collect();
+    out.extend(large.into_iter().map(|i| {
+        let r = f(&i);
+        (i, r)
+    }));
+    out
+}
+
+/// `Assets/` と `Packages/` のアセット。変わったファイルだけを読み直す。
+fn indexed(ctx: &Context) -> Scan {
+    let (mut files, mut unreadable) = (Vec::new(), Vec::new());
     for dir in ["Assets", "Packages"] {
-        collect(&ctx.guard.root().join(dir), &mut files);
+        collect(&ctx.guard.root().join(dir), &mut files, &mut unreadable);
     }
-    let known = std::mem::take(&mut *ctx.assets.lock());
+    // 終わるまで持つ。同時に呼ばれたときに、同じファイルをそれぞれが読まないようにするため
+    let mut known = ctx.assets.lock();
     let get = |f: &FileEntry| match known.get(&f.path) {
         Some(i) if i.modified.is_some() && i.modified == f.modified && i.len == f.len => i.clone(),
         _ => Arc::new(Indexed {
@@ -186,22 +231,46 @@ fn indexed(ctx: &Context) -> Vec<(PathBuf, Arc<Indexed>)> {
             content: read_content(&f.path),
         }),
     };
-    let (large, small): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| f.len > LARGE);
-    let mut out: Vec<_> = small
-        .iter()
-        .zip(par_map(&small, get))
-        .map(|(f, i)| (f.path.clone(), i))
+    let mut assets: Vec<_> = par_by_size(files, |f| f.len, get)
+        .into_iter()
+        .map(|(f, i)| (f.path, i))
         .collect();
-    out.extend(large.iter().map(|f| (f.path.clone(), get(f))));
-    out.sort_by_cached_key(|(p, _)| ctx.guard.display(p).to_lowercase());
-    *ctx.assets.lock() = out.iter().cloned().collect();
-    out
+    assets.sort_by_cached_key(|(p, _)| ctx.guard.display(p).to_lowercase());
+    // 開けなかったファイルは覚えない。次は開けるかもしれないので、読み直す
+    *known = assets
+        .iter()
+        .filter(|(_, i)| !matches!(i.content, Content::Unreadable))
+        .cloned()
+        .collect();
+    drop(known);
+    let paths = |wanted: fn(&Content) -> bool| {
+        assets
+            .iter()
+            .filter(move |(_, i)| wanted(&i.content))
+            .map(|(p, _)| ctx.guard.display(p))
+    };
+    let missed = Missed {
+        binary: paths(|c| matches!(c, Content::Binary)).collect(),
+        unreadable: unreadable
+            .iter()
+            .map(|p| ctx.guard.display(p))
+            .chain(paths(|c| matches!(c, Content::Unreadable)))
+            .collect(),
+    };
+    Scan { assets, missed }
 }
 
-/// Unity が取り込まないフォルダ（`.` で始まる、`~` で終わる）と、リンクの先は見ない。
-fn collect(dir: &Path, out: &mut Vec<FileEntry>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+/// Unity が取り込まないフォルダ（`.` で始まる、`~` で終わる）は見ない。
+/// リンクの先はルートの外のことがあるので読まず、`unreadable` に入れる。
+fn collect(dir: &Path, out: &mut Vec<FileEntry>, unreadable: &mut Vec<PathBuf>) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            if e.kind() != ErrorKind::NotFound {
+                unreadable.push(dir.to_path_buf());
+            }
+            return;
+        }
     };
     for e in entries.filter_map(Result::ok) {
         let name = e.file_name();
@@ -211,7 +280,11 @@ fn collect(dir: &Path, out: &mut Vec<FileEntry>) {
             continue;
         }
         if kind.is_dir() {
-            collect(&e.path(), out);
+            collect(&e.path(), out, unreadable);
+        } else if kind.is_symlink() {
+            if e.path().is_dir() || may_hold_references(&name) {
+                unreadable.push(e.path());
+            }
         } else if kind.is_file() && may_hold_references(&name) {
             let meta = e.metadata().ok();
             out.push(FileEntry {
@@ -240,13 +313,21 @@ fn may_hold_references(name: &str) -> bool {
 
 fn read_content(path: &Path) -> Content {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return Content::Other;
+    let failed = |e: std::io::Error| match e.kind() {
+        // 一覧を作ったあとに消えた
+        ErrorKind::NotFound => Content::Other,
+        _ => Content::Unreadable,
+    };
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) => return failed(e),
     };
     let mut bytes = Vec::new();
     if !is_model_meta(&name) {
-        let head = (&mut file).take(5).read_to_end(&mut bytes);
-        if head.is_err() || bytes != b"%YAML" {
+        if let Err(e) = (&mut file).take(5).read_to_end(&mut bytes) {
+            return failed(e);
+        }
+        if bytes != b"%YAML" {
             let known = SERIALIZED.contains(&extension(&name).as_str());
             return match known && !bytes.is_empty() {
                 true => Content::Binary,
@@ -254,26 +335,43 @@ fn read_content(path: &Path) -> Content {
             };
         }
     }
-    if file.read_to_end(&mut bytes).is_err() {
-        return Content::Other;
+    if let Err(e) = file.read_to_end(&mut bytes) {
+        return failed(e);
     }
     // 長い `{fileID: ..., guid: ...}` は、途中で改行されることがある
     static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?-u)fileID: 11500000,\s+guid: ([0-9a-f]{32})|(?:m_MethodName|functionName): ([^\r\n]+)|m_MethodName\r?\n\s+value: ([^\r\n]+)").expect("valid pattern")
+        Regex::new(r"(?-u)fileID: 11500000,\s+guid: ([0-9a-f]{32})|(?:m_MethodName|functionName): ([^\r\n]+)|m_MethodName\r?\n\s+value: ([^\r\n]+)|m_Script: \{fileID: 0\}\r?\n(?:  [^\r\n]*\r?\n){0,4}?  m_EditorClassIdentifier: ([^\r\n]+)").expect("valid pattern")
     });
-    let (mut scripts, mut events) = (HashSet::new(), HashSet::new());
+    let (mut scripts, mut names, mut events) = (HashSet::new(), HashSet::new(), HashSet::new());
     for c in REFERENCE.captures_iter(&bytes) {
         if let Some(g) = c.get(1) {
             scripts.extend(parse_guid(g.as_bytes()));
         } else if let Some(m) = c.get(2).or(c.get(3)) {
             events.insert(scalar(&String::from_utf8_lossy(m.as_bytes())));
+        } else if let Some(n) = c.get(4) {
+            names.insert(class_of(&String::from_utf8_lossy(n.as_bytes())));
         }
     }
     events.remove("");
     Content::Text {
         scripts: scripts.into_iter().collect(),
+        names: names.into_iter().collect(),
         events: events.into_iter().collect(),
     }
+}
+
+/// `m_EditorClassIdentifier` のクラスを `Game.Outer+Inner` の形にする。
+/// 書き方は `アセンブリ::Game.Outer/Inner` と `アセンブリ:Game:Outer/Inner` の 2 つがある。
+fn class_of(identifier: &str) -> String {
+    let name = scalar(identifier);
+    let class = match name.split_once("::") {
+        Some((_, class)) => class.to_string(),
+        None => match name.split(':').collect::<Vec<_>>()[..] {
+            [_, namespace, class] => format!("{namespace}.{class}"),
+            _ => name.rsplit(':').next().unwrap_or(&name).to_string(),
+        },
+    };
+    class.replace('/', "+")
 }
 
 fn parse_guid(hex: &[u8]) -> Option<Guid> {
@@ -300,78 +398,109 @@ fn scalar(raw: &str) -> String {
     serde_json::from_str(raw).unwrap_or_else(|_| s.strip_suffix('"').unwrap_or(s).to_string())
 }
 
-/// `files` のうち、アセットが参照しているスクリプトと、読めなかったアセット。
-pub fn used_scripts(ctx: &Context, files: &[String]) -> (Vec<String>, Vec<String>) {
-    let assets = indexed(ctx);
-    let used: HashSet<Guid> = assets
-        .iter()
-        .filter_map(|(_, i)| match &i.content {
-            Content::Text { scripts, .. } => Some(scripts),
-            _ => None,
-        })
-        .flatten()
-        .copied()
-        .collect();
-    let guids = par_map(files, |f| guid_of(ctx, f));
-    let used = files
-        .iter()
-        .zip(guids)
-        .filter(|(_, g)| g.is_some_and(|g| used.contains(&g)))
-        .map(|(f, _)| f.clone())
-        .collect();
-    (used, not_read(ctx, &assets))
-}
-
-fn not_read(ctx: &Context, assets: &[(PathBuf, Arc<Indexed>)]) -> Vec<String> {
-    assets
-        .iter()
-        .filter(|(_, i)| matches!(i.content, Content::Binary))
-        .map(|(p, _)| ctx.guard.display(p))
-        .collect()
-}
-
-/// 読めなかったアセットを知らせる。
-pub fn not_read_header(res: &mut Response, paths: &[String]) {
-    if paths.is_empty() {
-        return;
+/// `files` のうち、アセットが参照しているスクリプト。
+pub fn used_scripts(ctx: &Context, files: &[String]) -> Used {
+    let scan = indexed(ctx);
+    let (mut guids, mut names) = (HashSet::<Guid>::new(), HashSet::new());
+    for (_, i) in &scan.assets {
+        if let Content::Text {
+            scripts, names: n, ..
+        } = &i.content
+        {
+            guids.extend(scripts);
+            names.extend(n);
+        }
     }
-    res.header(header(
+    let mut used = Used {
+        files: Vec::new(),
+        names: names.into_iter().cloned().collect(),
+        without_guid: Vec::new(),
+        missed: Missed::default(),
+    };
+    for (file, guid) in files.iter().zip(par_map(files, |f| guid_of(ctx, f))) {
+        match guid {
+            Some(g) if guids.contains(&g) => used.files.push(file.clone()),
+            Some(_) => {}
+            None => used.without_guid.push(file.clone()),
+        }
+    }
+    used.missed = scan.missed;
+    used
+}
+
+/// 調べられなかったものを知らせる。
+pub fn missed_headers(res: &mut Response, missed: &Missed) {
+    let mut tell = |kind: &str, code: &str, paths: &[String], note: &str| {
+        if !paths.is_empty() {
+            let shown = paths[..paths.len().min(3)].join(", ");
+            res.header(header(
+                kind,
+                code,
+                &[
+                    ("count", paths.len().to_string()),
+                    ("paths", shown),
+                    ("note", note.to_string()),
+                ],
+            ));
+        }
+    };
+    tell(
         "NOTE",
         "ASSETS_NOT_READ",
-        &[
-            ("count", paths.len().to_string()),
-            ("paths", paths[..paths.len().min(3)].join(", ")),
-            (
-                "note",
-                "not saved as text, so scripts used there are not known".to_string(),
-            ),
-        ],
-    ));
+        &missed.binary,
+        "not saved as text, so scripts used there are not known",
+    );
+    tell(
+        "WARN",
+        "ASSETS_UNREADABLE",
+        &missed.unreadable,
+        "missing, could not be opened, or behind a link; uses of scripts there are not known",
+    );
 }
 
 /// `target` を使うアセットの行。1 つのアセットを 1 行にする。
 pub fn find(ctx: &Context, target: &AssetTarget) -> Found {
-    let guids: HashSet<Guid> = target
-        .types
-        .iter()
-        .flat_map(|t| &t.files)
-        .filter_map(|f| guid_of(ctx, f))
-        .collect();
-    let assets = indexed(ctx);
-    let matched: Vec<&PathBuf> = assets
+    let mut scan = indexed(ctx);
+    let mut wanted = Wanted::default();
+    for t in &target.types {
+        wanted.names.insert(&t.name);
+        for f in &t.files {
+            match guid_of(ctx, f) {
+                Some(g) => {
+                    wanted.guids.insert(g);
+                }
+                None => scan.missed.unreadable.push(format!("{f}.meta")),
+            }
+        }
+    }
+    let matched: Vec<_> = scan
+        .assets
         .iter()
         .filter(|(_, i)| match (&i.content, &target.method) {
             (Content::Text { events, .. }, Some(m)) => events.contains(m),
-            (Content::Text { scripts, .. }, None) => scripts.iter().any(|g| guids.contains(g)),
+            (Content::Text { scripts, names, .. }, None) => {
+                scripts.iter().any(|g| wanted.guids.contains(g))
+                    || names.iter().any(|n| wanted.names.contains(n.as_str()))
+            }
             _ => false,
         })
-        .map(|(p, _)| p)
+        .enumerate()
         .collect();
-    let rows = par_map(&matched, |p| {
-        let text = String::from_utf8_lossy(&std::fs::read(p).ok()?).into_owned();
+    let build = |p: &PathBuf| {
+        let text = match std::fs::read(p) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(e) if e.kind() == ErrorKind::NotFound => return None,
+            // 索引では当たっている。場所だけが分からない
+            Err(_) => {
+                return Some(row(&[
+                    &format!("[ASSET] {}", escape(&ctx.guard.display(p))),
+                    "-",
+                ]));
+            }
+        };
         let mut uses = match &target.method {
-            Some(m) => events_in(&text, m, &guids, &target.types),
-            None => components_in(&text, &guids),
+            Some(m) => events_in(&text, m, &wanted),
+            None => components_in(&text, &wanted),
         };
         // 名前と相手が分かるものを先に出す
         uses.sort_by_key(|u| (u.detail.len(), u.place == "-"));
@@ -383,10 +512,30 @@ pub fn find(ctx: &Context, target: &AssetTarget) -> Found {
             cols.push(format!("+{} more", uses.len() - 1));
         }
         Some(row(&cols.iter().map(String::as_str).collect::<Vec<_>>()))
-    });
+    };
+    let mut rows = par_by_size(matched, |(_, (_, i))| i.len, |(_, (p, _))| build(p));
+    rows.sort_by_key(|((at, _), _)| *at);
     Found {
-        rows: rows.into_iter().flatten().collect(),
-        not_read: not_read(ctx, &assets),
+        rows: rows.into_iter().filter_map(|(_, r)| r).collect(),
+        missed: scan.missed,
+    }
+}
+
+/// 探すクラス。
+#[derive(Default)]
+struct Wanted<'a> {
+    guids: HashSet<Guid>,
+    names: HashSet<&'a str>,
+}
+
+impl Wanted<'_> {
+    /// 塊のスクリプトが探すクラスか。スクリプトの塊でなければ None。
+    fn is_script_of(&self, b: &Block) -> Option<bool> {
+        if let Some(guid) = b.script() {
+            return Some(self.guids.contains(&guid));
+        }
+        let identifier = b.field("m_EditorClassIdentifier")?;
+        (!identifier.is_empty()).then(|| self.names.contains(class_of(identifier).as_str()))
     }
 }
 
@@ -528,12 +677,12 @@ impl<'a> Blocks<'a> {
     }
 }
 
-fn components_in(text: &str, guids: &HashSet<Guid>) -> Vec<Use> {
+fn components_in(text: &str, wanted: &Wanted) -> Vec<Use> {
     let blocks = Blocks::parse(text);
     let mut uses: Vec<Use> = blocks
         .all
         .iter()
-        .filter(|b| b.script().is_some_and(|g| guids.contains(&g)))
+        .filter(|b| wanted.is_script_of(b) == Some(true))
         .map(|b| Use {
             place: blocks.place(b),
             detail: Vec::new(),
@@ -549,12 +698,12 @@ fn components_in(text: &str, guids: &HashSet<Guid>) -> Vec<Use> {
     uses
 }
 
-fn events_in(text: &str, method: &str, guids: &HashSet<Guid>, types: &[ScriptType]) -> Vec<Use> {
+fn events_in(text: &str, method: &str, wanted: &Wanted) -> Vec<Use> {
     let blocks = Blocks::parse(text);
     // 相手の型。違うなら None、分からなければ Some(false)
     let by_name = |name: &str| match name.split(',').next().unwrap_or("").trim() {
         "" => Some(false),
-        n => types.iter().any(|t| t.name == n).then_some(true),
+        n => wanted.names.contains(n).then_some(true),
     };
     let use_of = |place: String, known: bool| {
         let mut detail = vec![format!("UnityEvent={method}")];
@@ -568,15 +717,17 @@ fn events_in(text: &str, method: &str, guids: &HashSet<Guid>, types: &[ScriptTyp
         let (mut target, mut type_name) = (None, String::new());
         for l in b.body.lines().map(|l| l.trim_start_matches([' ', '-'])) {
             if let Some(v) = l.strip_prefix("m_Target: ") {
-                (target, type_name) = (file_id(v), String::new());
+                // 別のファイルの相手には guid が付く。長いと途中で改行されて、括弧が閉じない
+                let here = v.trim_end().ends_with('}') && !v.contains("guid:");
+                (target, type_name) = (file_id(v).filter(|_| here), String::new());
             } else if let Some(v) = l.strip_prefix("m_TargetAssemblyTypeName: ") {
                 type_name = scalar(v);
             } else if let Some(v) = l.strip_prefix("m_MethodName: ")
                 && scalar(v) == method
             {
-                let script = target.and_then(|id| blocks.get(id)).and_then(Block::script);
-                let known = match script {
-                    Some(g) => guids.contains(&g).then_some(true),
+                let script = target.and_then(|id| blocks.get(id));
+                let known = match script.and_then(|b| wanted.is_script_of(b)) {
+                    Some(is_wanted) => is_wanted.then_some(true),
                     None => by_name(&type_name),
                 };
                 uses.extend(known.map(|k| use_of(blocks.place(b), k)));
@@ -823,7 +974,7 @@ mod tests {
                 "[ASSET] Assets/Temp/InTemp.prefab | GameObject=A/B",
             ]
         );
-        assert_eq!(found.not_read, ["Assets/Binary.asset"]);
+        assert_eq!(found.missed.binary, ["Assets/Binary.asset"]);
     }
 
     #[test]
@@ -855,9 +1006,175 @@ mod tests {
             ("Assets/NoMeta.cs", ""),
         ]);
         let files = ["Assets/Enemy.cs", "Assets/Other.cs", "Assets/NoMeta.cs"].map(str::to_string);
-        let (used, not_read) = used_scripts(&ctx, &files);
-        assert_eq!(used, ["Assets/Enemy.cs"]);
-        assert!(not_read.is_empty());
+        let used = used_scripts(&ctx, &files);
+        assert_eq!(used.files, ["Assets/Enemy.cs"]);
+        assert!(used.missed.binary.is_empty());
         assert_eq!(rows(&ctx, None), ["[ASSET] Assets/A.preset | -"]);
+    }
+
+    /// GUID で指せないスクリプト(ファイルと名前が違うクラスなど)を、Unity は名前で書く。
+    #[test]
+    fn scripts_saved_by_name_are_found() {
+        let block = |id: i64, class: &str| {
+            format!(
+                "--- !u!114 &{id}\nMonoBehaviour:\n  m_GameObject: {{fileID: 0}}\n  m_Script: {{fileID: 0}}\n  m_Name: N{id}\n  m_EditorClassIdentifier: {class}\n"
+            )
+        };
+        let (_d, ctx) = project(&[
+            (
+                "Assets/A.asset",
+                &(HEAD.to_string() + &block(1, "Game::Game.Other") + &block(2, "Game::Game.Enemy")),
+            ),
+            (
+                "Assets/B.asset",
+                &(HEAD.to_string() + &block(3, "Game:Game:Outer/Inner") + &block(4, "Game::Plain")),
+            ),
+        ]);
+        assert_eq!(rows(&ctx, None), ["[ASSET] Assets/A.asset | name=N2"]);
+        let nested = AssetTarget {
+            types: vec![ScriptType {
+                name: "Game.Outer+Inner".to_string(),
+                files: Vec::new(),
+            }],
+            method: None,
+        };
+        assert_eq!(
+            find(&ctx, &nested).rows,
+            ["[ASSET] Assets/B.asset | name=N3"]
+        );
+        let mut names = used_scripts(&ctx, &[]).names;
+        names.sort();
+        assert_eq!(
+            names,
+            ["Game.Enemy", "Game.Other", "Game.Outer+Inner", "Plain"]
+        );
+    }
+
+    /// `.asset` の主オブジェクトの番号はどれも同じなので、番号だけで探すと別のファイルの相手を取り違える。
+    #[test]
+    fn a_target_in_another_asset_is_not_looked_up_in_this_file() {
+        let asset = |guid: &str, target: &str, class: &str| {
+            format!(
+                "{HEAD}--- !u!114 &11400000\nMonoBehaviour:\n  m_Script: {{fileID: 11500000, guid: {guid}, type: 3}}\n  m_Name: X\n  e:\n    m_PersistentCalls:\n      m_Calls:\n      - m_Target: {target}\n        m_TargetAssemblyTypeName: {class}, Game\n        m_MethodName: Hit\n"
+            )
+        };
+        let same_line = format!("{{fileID: 11400000, guid: {OTHER}, type: 2}}");
+        let folded = format!("{{fileID: 11400000,\n          guid: {OTHER}, type: 2}}");
+        let (_d, ctx) = project(&[
+            ("Assets/A.asset", &asset(OTHER, &same_line, "Game.Enemy")),
+            ("Assets/B.asset", &asset(OTHER, &folded, "Game.Enemy")),
+            ("Assets/C.asset", &asset(ENEMY, &same_line, "Game.Other")),
+            ("Assets/D.asset", &asset(ENEMY, &folded, "Game.Other")),
+        ]);
+        assert_eq!(
+            rows(&ctx, Some("Hit")),
+            [
+                "[ASSET] Assets/A.asset | name=X | UnityEvent=Hit",
+                "[ASSET] Assets/B.asset | name=X | UnityEvent=Hit",
+            ]
+        );
+    }
+
+    /// 開けないファイルにする。戻り値を捨てると、元に戻る。
+    fn lock_file(path: &Path) -> impl Drop + use<> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            struct Locked(#[allow(dead_code)] fs::File);
+            impl Drop for Locked {
+                fn drop(&mut self) {}
+            }
+            Locked(
+                fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(path)
+                    .unwrap(),
+            )
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            struct Locked(PathBuf);
+            impl Drop for Locked {
+                fn drop(&mut self) {
+                    fs::set_permissions(&self.0, fs::Permissions::from_mode(0o644)).unwrap();
+                }
+            }
+            fs::set_permissions(path, fs::Permissions::from_mode(0)).unwrap();
+            Locked(path.to_path_buf())
+        }
+    }
+
+    #[test]
+    fn an_asset_that_cannot_be_opened_is_reported_and_read_again_later() {
+        let prefab = HEAD.to_string() + &object(1, "A", "B", ENEMY, "");
+        let (d, ctx) = project(&[("Assets/A.prefab", &prefab)]);
+        let locked = lock_file(&d.path().join("Assets/A.prefab"));
+        let found = find(&ctx, &target(None));
+        assert!(found.rows.is_empty());
+        assert_eq!(found.missed.unreadable, ["Assets/A.prefab"]);
+        drop(locked);
+        let found = find(&ctx, &target(None));
+        assert_eq!(found.rows.len(), 1);
+        assert!(found.missed.unreadable.is_empty());
+    }
+
+    #[test]
+    fn folders_behind_links_are_reported() {
+        let (d, ctx) = project(&[]);
+        let shared = tempfile::tempdir().unwrap();
+        write(shared.path(), "S.prefab", HEAD);
+        let link = d.path().join("Assets").join("Shared");
+        #[cfg(windows)]
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(shared.path())
+            .output()
+            .is_ok_and(|o| o.status.success());
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(shared.path(), &link).is_ok();
+        assert!(made);
+        assert_eq!(
+            find(&ctx, &target(None)).missed.unreadable,
+            ["Assets/Shared"]
+        );
+    }
+
+    #[test]
+    fn a_script_without_a_meta_file_is_reported() {
+        let (d, ctx) = project(&[]);
+        fs::remove_file(d.path().join("Assets/Enemy.cs.meta")).unwrap();
+        assert_eq!(
+            find(&ctx, &target(None)).missed.unreadable,
+            ["Assets/Enemy.cs.meta"]
+        );
+        let files = ["Assets/Enemy.cs", "Assets/Other.cs"].map(str::to_string);
+        assert_eq!(used_scripts(&ctx, &files).without_guid, ["Assets/Enemy.cs"]);
+    }
+
+    /// 並べて呼ばれても、覚えたものを使う。
+    #[test]
+    fn calls_at_the_same_time_share_the_index() {
+        let prefab = HEAD.to_string() + &object(1, "A", "B", ENEMY, "");
+        let names: Vec<String> = (0..50).map(|i| format!("Assets/{i}.prefab")).collect();
+        let files: Vec<(&str, &str)> = names
+            .iter()
+            .map(|n| (n.as_str(), prefab.as_str()))
+            .collect();
+        let (_d, ctx) = project(&files);
+        let first = indexed(&ctx).assets;
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    start.wait();
+                    for ((_, a), (_, b)) in first.iter().zip(indexed(&ctx).assets) {
+                        assert!(Arc::ptr_eq(a, &b));
+                    }
+                });
+            }
+        });
     }
 }

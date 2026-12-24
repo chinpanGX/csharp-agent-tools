@@ -291,7 +291,7 @@ public sealed class WorkerServer(TextReader input, TextWriter output)
 
     async Task<object> GetDiagnosticsAsync(JsonObject parameters)
     {
-        var paths = GetPaths(parameters, "paths");
+        var paths = GetStrings(parameters, "paths");
         if (paths.Count == 0)
         {
             throw new RpcException(RpcException.InvalidParams, "paths must be a non-empty array of paths");
@@ -306,13 +306,16 @@ public sealed class WorkerServer(TextReader input, TextWriter output)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
         cts.CancelAfter(TimeSpan.FromSeconds(31));
-        return await _host.FindUnusedScriptsAsync(GetPaths(parameters, "files"), GetPaths(parameters, "attached"), cts.Token);
+        return await _host.FindUnusedScriptsAsync(
+            new UnusedScriptsQuery(
+                GetStrings(parameters, "files"), GetStrings(parameters, "attached"), GetStrings(parameters, "sources"), GetStrings(parameters, "scriptNames")),
+            cts.Token);
     }
 
-    static List<string> GetPaths(JsonObject obj, string name) =>
+    static List<string> GetStrings(JsonObject obj, string name) =>
         [.. (obj[name] as JsonArray ?? []).Select(p => p is JsonValue v && v.TryGetValue<string>(out var s) && s.Length > 0
             ? s
-            : throw new RpcException(RpcException.InvalidParams, $"{name} must be an array of paths"))];
+            : throw new RpcException(RpcException.InvalidParams, $"{name} must be an array of non-empty strings"))];
 
     static string? GetString(JsonObject obj, string name) =>
         obj[name] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;

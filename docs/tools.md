@@ -264,7 +264,7 @@ OK | hash=f28c90 | file_hash=77a1bc04 | lines=L45-L71
 | 調べるシンボル | `kind` | 返すアセット |
 | :--- | :--- | :--- |
 | `MonoBehaviour` か `ScriptableObject` の派生クラス | `all` | そのクラスを使うアセット |
-| そのクラスのメソッド（static でない、引数が 1 つ以下） | `all`、`calls` | `UnityEvent` かアニメーションのイベントが呼ぶアセット |
+| そのクラスのメソッド（static でない、引数が 4 つ以下） | `all`、`calls` | `UnityEvent` かアニメーションのイベントが呼ぶアセット |
 | そのクラスのプロパティ（公開の `set` がある） | `all`、`writes` | `UnityEvent` が値を入れるアセット |
 
 - 1 つのアセットは 1 行です。最初の 1 か所だけを書きます。残りの数は `+2 more` の形で書きます
@@ -275,8 +275,11 @@ OK | hash=f28c90 | file_hash=77a1bc04 | lines=L45-L71
 - `UnityEvent` は、相手の型でも絞ります。型が分からないものには `target=?` を付けます
 - アニメーションのイベントは、相手の型が分かりません。メソッドの名前だけで探し、`matched by name` を付けます
 - 探す範囲は、`Assets/` と `Packages/` の下です。`Library/PackageCache/` のアセットは探しません
+- シンボリックリンクとジャンクションの中は探しません。リンクがあれば `[WARN:ASSETS_UNREADABLE]` で知らせます
 - テキスト形式のアセットだけを読みます。Unity の **Asset Serialization** が `Force Text` なら、テキスト形式です
 - ファイルの GUID は、ファイルと同じ名前のクラスのものとします。同じ名前のクラスがなければ、ファイルの中のすべてのクラスのものとします
+  - 抽象クラスとジェネリックのクラスは、アセットに付きません。同じ名前でも、ファイルの中のすべてのクラスのものとします
+  - GUID で指せないクラスは、Unity がアセットに名前で書きます。その名前でも探します
 - 第1層の近似（`[STATUS:LOADING_FALLBACK]`）では、アセットを探しません
 
 ---
@@ -346,7 +349,7 @@ defined_at | assembly System.Linq
 
 | 引数 | 既定 | 内容 |
 | :--- | :--- | :--- |
-| `path` | `Assets` | 調べる .cs ファイルか、フォルダ。ルートそのものは指定できません |
+| `path` | `Assets` | 調べる .cs ファイルか、フォルダ。`Assets/` か `Packages/` の下だけを指定できます |
 | `limit` | 50 | 最大件数（最大 200） |
 | `wait_for_ready_ms` | 2500 | 第2層の読み込みを待つ時間（最大 30000） |
 
@@ -367,7 +370,9 @@ defined_at | assembly System.Linq
 | `the name is in a string` | 文字列の中に、クラスの名前があります |
 | `the name is in an inactive #if branch` | 無効な `#if` の中に、クラスの名前があります |
 | `the name could not be resolved` | クラスの名前があります。参照が足りないなどの理由で、何を指すか決められません |
-| `code may find it by its attribute` | `System`、`UnityEngine`、`UnityEditor` 以外の名前空間の属性が付いています。属性でクラスを探す仕組みがあるためです |
+| `the name is in a file outside the loaded projects` | csproj にない .cs の中に、クラスの名前があります。csproj が古いときなどです |
+| `assets were not checked, its .meta file cannot be read` | `.meta` がないので、アセットの中を探せません |
+| `code may find it by its attribute` | クラスか static のメソッドに、`System`、`UnityEngine`、`UnityEditor` 以外の名前空間の属性が付いています。または、`Preserve` が付いています。属性でクラスを探す仕組みがあるためです |
 
 次のものは、使われているとみなします。
 
@@ -377,7 +382,9 @@ defined_at | assembly System.Linq
 
 次のことは分かりません。クラスを消す前に確かめてください。
 
-- アセットの中に、クラスの名前だけで書いた参照（ビジュアルスクリプティングなど）
+- 基底クラスやインターフェースから、リフレクションで探す使い方（`IsSubclassOf(typeof(Ability))` など）
+- アセットの中のデータに、クラスの名前だけで書いた参照（ビジュアルスクリプティングなど）
+- ほかのアセンブリのソースジェネレーターが作ったコードからの参照
 - ほかのプロジェクトからの参照（パッケージを公開しているとき）
 - `[UNUSED]` のクラスだけが使っているクラスは、答えに出ません。`[UNUSED]` のクラスを消したあとに、もう一度呼んでください
 
@@ -399,6 +406,7 @@ defined_at | assembly System.Linq
 | `[NOTE:PREPROCESSOR]` | 無効な `#if` 分岐があります。その中のシンボルは一覧に出ません |
 | `[NOTE:ASSET_MATCHES]` | `find_references` で、シンボルを使うアセットがあります。`count` はアセットの数です。`limit` で切れた行も数えます |
 | `[NOTE:ASSETS_NOT_READ]` | テキスト形式でないアセットを読んでいません。`count` は数、`paths` は 3 つまでです。そのアセットが使うスクリプトは分かりません |
+| `[WARN:ASSETS_UNREADABLE]` | 読めなかったものがあります。開けないアセット、`.cs.meta` がないスクリプト、リンクのフォルダです。`count` は数、`paths` は 3 つまでです。そこで使うスクリプトは分かりません |
 | `[NOTE:SCRIPTS]` | `find_unused_scripts` の件数です。`checked` は調べたクラス、`in_assets` はアセットが使うクラスの数です。`in_code` は、コードだけが使うクラスの数です |
 | `[NOTE:INACTIVE_MATCHES]` | `find_references` で、無効な `#if` の中に、名前が同じ行があります。`count` は行の数、`files` はファイルの数です。`limit` で切れた行も数えます |
 | `[NOTE:INACTIVE_NOT_SEARCHED]` | `find_references` で、無効な `#if` の中を探していません。インデクサと演算子には、探す名前がないためです。ワーカーが本体より古いときも付きます |
