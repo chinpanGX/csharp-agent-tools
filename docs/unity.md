@@ -10,6 +10,15 @@
 
 無効な分岐は、定義のないシンボルの `#if` です。無効な分岐の中のコードは、一覧にも検索にも出ません。`[NOTE:PREPROCESSOR inactive_branches=N]` が付いているときは、無効な分岐があります。文字列で探したいときは `search_pattern` を使ってください（こちらは無効な分岐も探します）。`find_references` は、無効な分岐の中で名前が同じ行を `[INACTIVE]` として返します。
 
+## アセットの参照
+
+[`find_references`](tools.md#unity-のアセットの参照) と [`find_unused_scripts`](tools.md#find_unused_scripts) は、プレハブやシーンなどのアセットを読みます。
+
+- 読めるのは、テキスト形式のアセットだけです。形式は **Project Settings > Editor > Asset Serialization** で決まります。`Force Text` にしてください
+- テキスト形式でないアセットがあると、`[NOTE:ASSETS_NOT_READ]` が付きます。`Force Text` でも、Unity がバイナリで書くアセットがあります（地形のデータなど）
+- 最初に呼んだときに、すべてのアセットを読みます。2 回目からは、変わったファイルだけを読みます
+- スクリプトの `.meta` がないと、アセットの参照は見つかりません。`.meta` は Unity が作ります
+
 ## 書き込める範囲
 
 - 既定で書き込めるのは `Assets/` の下だけです
