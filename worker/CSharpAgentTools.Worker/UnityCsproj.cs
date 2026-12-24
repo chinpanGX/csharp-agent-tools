@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Runtime.Loader;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace CSharpAgentTools.Worker;
@@ -23,8 +24,40 @@ internal sealed record UnityCsproj(
     IReadOnlyList<string> DefineConstants,
     string? LangVersion,
     string? Nullable,
-    bool AllowUnsafeBlocks)
+    bool AllowUnsafeBlocks,
+    IReadOnlyList<string> AdditionalFiles,
+    IReadOnlyList<string> NoWarn,
+    IReadOnlyList<string> WarningsAsErrors,
+    bool TreatWarningsAsErrors,
+    string? RuleSet)
 {
+    /// <summary>ruleset、警告をエラーにする指定、<c>NoWarn</c> の順に当てる(あとのものを優先する)。</summary>
+    public CSharpCompilationOptions ApplySeverities(CSharpCompilationOptions options)
+    {
+        var general = ReportDiagnostic.Default;
+        var specific = new Dictionary<string, ReportDiagnostic>(StringComparer.OrdinalIgnoreCase);
+        if (RuleSet is { } path)
+        {
+            var rules = Microsoft.CodeAnalysis.RuleSet.LoadEffectiveRuleSetFromFile(path);
+            general = rules.GeneralDiagnosticOption;
+            foreach (var (id, severity) in rules.SpecificDiagnosticOptions)
+            {
+                specific[id] = severity;
+            }
+        }
+        foreach (var id in WarningsAsErrors)
+        {
+            specific[id] = ReportDiagnostic.Error;
+        }
+        foreach (var id in NoWarn)
+        {
+            specific[id] = ReportDiagnostic.Suppress;
+        }
+        return options
+            .WithGeneralDiagnosticOption(TreatWarningsAsErrors ? ReportDiagnostic.Error : general)
+            .WithSpecificDiagnosticOptions(specific);
+    }
+
     public static UnityCsproj Load(string path)
     {
         var dir = System.IO.Path.GetDirectoryName(path)!;
@@ -41,6 +74,14 @@ internal sealed record UnityCsproj(
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
+        // 数字だけの ID は、コンパイラの診断
+        IReadOnlyList<string> Ids(string element) => All(element)
+            .SelectMany(e => e.Value.Split([';', ',', ' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+            .Where(s => !s.StartsWith("$(", StringComparison.Ordinal))
+            .Select(s => int.TryParse(s, out var number) ? $"CS{number:D4}" : s)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
         var name = System.IO.Path.GetFileNameWithoutExtension(path);
         return new UnityCsproj(
             path,
@@ -55,7 +96,12 @@ internal sealed record UnityCsproj(
             defines,
             Last("LangVersion"),
             Last("Nullable"),
-            string.Equals(Last("AllowUnsafeBlocks"), "true", StringComparison.OrdinalIgnoreCase));
+            string.Equals(Last("AllowUnsafeBlocks"), "true", StringComparison.OrdinalIgnoreCase),
+            Includes("AdditionalFiles"),
+            Ids("NoWarn"),
+            Ids("WarningsAsErrors"),
+            string.Equals(Last("TreatWarningsAsErrors"), "true", StringComparison.OrdinalIgnoreCase),
+            Last("CodeAnalysisRuleSet") is { } ruleSet ? Full(ruleSet) : null);
     }
 }
 

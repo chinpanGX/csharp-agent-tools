@@ -52,7 +52,9 @@ sealed class FakeUnityProject : IDisposable
         IEnumerable<string> compile,
         IEnumerable<string>? projectReferences = null,
         IEnumerable<string>? extraHintPaths = null,
-        string defines = "UNITY_EDITOR;DEBUG;TRACE")
+        string defines = "UNITY_EDITOR;DEBUG;TRACE",
+        string properties = "",
+        string items = "")
     {
         var sb = new StringBuilder();
         sb.AppendLine("""<?xml version="1.0" encoding="utf-8"?>""");
@@ -61,6 +63,7 @@ sealed class FakeUnityProject : IDisposable
         sb.AppendLine("    <LangVersion>9.0</LangVersion>");
         sb.AppendLine($"    <AssemblyName>{name}</AssemblyName>");
         sb.AppendLine($"    <DefineConstants>{defines}</DefineConstants>");
+        sb.AppendLine(properties);
         sb.AppendLine("  </PropertyGroup>");
         sb.AppendLine("  <ItemGroup>");
         foreach (var c in compile)
@@ -84,6 +87,7 @@ sealed class FakeUnityProject : IDisposable
             sb.AppendLine($"      <Name>{p}</Name>");
             sb.AppendLine("    </ProjectReference>");
         }
+        sb.AppendLine(items);
         sb.AppendLine("  </ItemGroup>");
         sb.AppendLine("</Project>");
         Write(name + ".csproj", sb.ToString());
