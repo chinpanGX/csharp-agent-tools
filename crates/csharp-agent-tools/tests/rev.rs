@@ -167,6 +167,33 @@ fn a_folder_without_git_is_an_error() {
     assert!(r.unwrap_err().contains("git"), "git のエラーを返す");
 }
 
+/// 読んでいないものがあるのに「ない」と読める答えを返さない。
+#[test]
+fn what_the_commit_does_not_hold_is_reported() {
+    let (d, first) = repo();
+    let r = d.path();
+    // サブモジュールの項目
+    let entry = format!("160000,{first},game/Assets/Sub");
+    git(r, &["update-index", "--add", "--cacheinfo", &entry]);
+    git(r, &["commit", "-qm", "sub"]);
+    let mut m = start(r);
+    let out = m
+        .call("search_symbols", json!({"query":"Player","rev":"HEAD"}))
+        .unwrap();
+    assert!(out.contains("submodules_not_read=1"), "{out}");
+    let out = m
+        .call("search_symbols", json!({"query":"Player","rev":first}))
+        .unwrap();
+    assert!(!out.contains("submodules_not_read"), "{out}");
+
+    // そのコミットには、まだないフォルダ
+    make_unity(r, "later");
+    let e = Mcp::start(exe().args(["--no-semantic", "--root"]).arg(r.join("later")))
+        .call("search_symbols", json!({"query":"Player","rev":"HEAD"}))
+        .unwrap_err();
+    assert!(e.contains("no files"), "{e}");
+}
+
 #[test]
 fn rev_works_with_root_and_with_the_command() {
     let (d, first) = repo();

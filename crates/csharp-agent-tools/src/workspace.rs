@@ -192,6 +192,29 @@ fn has_dotnet_entry(dir: &Path) -> bool {
         })
 }
 
+/// `Workspace::load(root, None)` が読むファイルと、その大きさと更新日時。変わったら読み直しが要る。
+pub fn inputs(root: &Path) -> Vec<(PathBuf, u64, Option<std::time::SystemTime>)> {
+    let paths = if is_unity_root(root) {
+        let mut found = list_csproj(root);
+        if found.is_empty() {
+            found = find_csproj_recursive(root, 3);
+        }
+        found.push(root.join("ProjectSettings/ProjectVersion.txt"));
+        found
+    } else {
+        let e = dotnet::find_entries(root, None);
+        [e.paths, e.csprojs].concat()
+    };
+    paths
+        .into_iter()
+        .map(|p| {
+            let m = std::fs::metadata(&p).ok();
+            let len = m.as_ref().map_or(0, |m| m.len());
+            (p, len, m.and_then(|m| m.modified().ok()))
+        })
+        .collect()
+}
+
 /// `dir` の下の Unity プロジェクト（名前順）。見つけたプロジェクトの中と、リンクの先は探さない。
 fn find_unity_projects(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     if depth == 0 {
