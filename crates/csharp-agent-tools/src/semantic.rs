@@ -1,5 +1,6 @@
 //! 近似で答えない、第2層のツール。答えられないときは、理由を付けてエラーにする。
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::format::{Response, escape, header, row};
 use crate::refs::byte_of;
+use crate::search::MAX_LIMIT;
 use crate::tools::{Context, Encoding};
 use crate::worker::{WorkerError, WorkerState};
 
@@ -206,6 +208,180 @@ pub async fn get_type_info(ctx: Arc<Context>, q: TypeQuery) -> Result<String, St
     Ok(res.render())
 }
 
+// ---------------------------------------------------------------- get_diagnostics
+
+pub struct DiagnosticsQuery {
+    pub path: String,
+    pub limit: usize,
+    pub wait_for_ready: Duration,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiagnosticsResult {
+    diagnostics: Vec<FileDiagnostic>,
+    total: usize,
+    not_in_project: Vec<String>,
+    guessed: Vec<GuessedFile>,
+    failed_analyzers: Vec<String>,
+    project_errors: Vec<String>,
+    inactive_branches: usize,
+    inactive_files: usize,
+    #[serde(default)]
+    reloading: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct FileDiagnostic {
+    path: String,
+    line: usize,
+    column: usize,
+    id: String,
+    message: String,
+    projects: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GuessedFile {
+    project: String,
+}
+
+/// 調べる .cs のパス(ルートからの相対)。
+fn diagnosed_files(ctx: &Context, path: &str) -> Result<Vec<String>, String> {
+    let is_cs = |name: &str| name.to_ascii_lowercase().ends_with(".cs");
+    let target = ctx.guard.resolve_read(path).map_err(|e| e.to_string())?;
+    if ctx.is_dir(&target) {
+        if ctx.guard.display(&target).is_empty() || target == ctx.guard.root() {
+            return Err(
+                "path must be a file or a folder below the project root, not the root itself"
+                    .to_string(),
+            );
+        }
+        let mut files = Vec::new();
+        ctx.files_under(&target, &is_cs, &mut files);
+        return Ok(files.iter().map(|f| ctx.guard.display(&f.path)).collect());
+    }
+    if !ctx.is_file(&target) {
+        return Err(format!("not found: {path}"));
+    }
+    let display = ctx.guard.display(&target);
+    if !is_cs(&display) {
+        return Err(format!("not a .cs file: {path}"));
+    }
+    Ok(vec![display])
+}
+
+pub async fn get_diagnostics(ctx: Arc<Context>, q: DiagnosticsQuery) -> Result<String, String> {
+    let limit = q.limit.clamp(1, MAX_LIMIT);
+    let c = ctx.clone();
+    let path = q.path.clone();
+    let files = tokio::task::spawn_blocking(move || {
+        let files = diagnosed_files(&c, &path)?;
+        // .NET: 監視の取りこぼしを、聞く前に送る(Unity では何もしない)
+        crate::watch::sweep(&c);
+        Ok::<_, String>(files)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let mut res = Response::with_limit(limit);
+    if files.is_empty() {
+        res.header(header("NOTE", "NO_FILES", &[("path", q.path)]));
+        return Ok(res.render());
+    }
+    let answer = ask(
+        &ctx,
+        "getDiagnostics",
+        json!({ "paths": files, "limit": limit }),
+        &q.path,
+        q.wait_for_ready,
+    )
+    .await?;
+    let r: DiagnosticsResult = serde_json::from_value(answer.value)
+        .map_err(|e| format!("unexpected reply from the C# worker: {e}"))?;
+    let checked = files.len().saturating_sub(r.not_in_project.len());
+    if checked == 0 {
+        return Err(format!(
+            "no answer from the semantic layer: {} is not in any loaded project",
+            q.path
+        ));
+    }
+
+    state_headers(&mut res, answer.degraded, r.reloading);
+    let mut head = |kind: &str, code: &str, fields: &[(&str, String)]| {
+        res.header(header(kind, code, fields));
+    };
+    if r.total == 0 {
+        head("NOTE", "NO_ERRORS", &[("files", checked.to_string())]);
+    }
+    let shown = r.diagnostics.len();
+    if r.total > shown {
+        head(
+            "NOTE",
+            "TRUNCATED",
+            &[("shown", shown.to_string()), ("total", r.total.to_string())],
+        );
+    }
+    let mut guessed = BTreeMap::new();
+    for g in r.guessed {
+        *guessed.entry(g.project).or_insert(0) += 1;
+    }
+    for (project, files) in guessed {
+        head(
+            "NOTE",
+            "PROJECT_GUESSED",
+            &[("project", project), ("files", files.to_string())],
+        );
+    }
+    if let n @ 1.. = r.not_in_project.len() {
+        let paths = r.not_in_project[..n.min(3)].join(", ");
+        head(
+            "WARN",
+            "NOT_CHECKED",
+            &[("files", n.to_string()), ("paths", paths)],
+        );
+    }
+    if !r.failed_analyzers.is_empty() {
+        head(
+            "WARN",
+            "ANALYZER_FAILED",
+            &[("names", r.failed_analyzers.join(", "))],
+        );
+    }
+    if let Some(first) = r.project_errors.first() {
+        // ソースジェネレーターは、文にスタックトレースを入れることがある
+        let short: String = first.chars().take(200).collect();
+        let more = if short.len() < first.len() { "..." } else { "" };
+        head(
+            "WARN",
+            "PROJECT_ERRORS",
+            &[
+                ("count", r.project_errors.len().to_string()),
+                ("first", short + more),
+            ],
+        );
+    }
+    if r.inactive_branches > 0 {
+        head(
+            "NOTE",
+            "PREPROCESSOR",
+            &[
+                ("inactive_branches", r.inactive_branches.to_string()),
+                ("files", r.inactive_files.to_string()),
+            ],
+        );
+    }
+    for d in r.diagnostics {
+        let place = format!("[ERROR] {}:{}:{}", escape(&d.path), d.line, d.column);
+        let mut columns = vec![place, d.id, escape(&d.message)];
+        if let Some(p) = d.projects {
+            columns.push(format!("projects={}", escape(&p.join(", "))));
+        }
+        res.line(row(&columns.iter().map(String::as_str).collect::<Vec<_>>()));
+    }
+    res.add_omitted(r.total.saturating_sub(shown));
+    Ok(res.render())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,6 +488,180 @@ mod tests {
                 ..query()
             };
             assert!(get_type_info(Arc::new(ctx), q).await.is_err());
+        }
+    }
+
+    fn diagnostics(path: &str) -> DiagnosticsQuery {
+        DiagnosticsQuery {
+            path: path.to_string(),
+            limit: 50,
+            wait_for_ready: Duration::from_millis(50),
+        }
+    }
+
+    fn no_errors() -> Value {
+        json!({"result": {"diagnostics": [], "total": 0, "notInProject": [], "guessed": [],
+                          "failedAnalyzers": [], "projectErrors": [], "inactiveBranches": 0, "inactiveFiles": 0}})
+    }
+
+    async fn diagnose(
+        status: Value,
+        reply: Value,
+        path: &str,
+    ) -> (Result<String, String>, Vec<Value>) {
+        let (d, mut ctx) = sample();
+        for path in reply["result"]["notInProject"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let file = d.path().join(path.as_str().unwrap());
+            if !file.exists() {
+                std::fs::write(file, "").unwrap();
+            }
+        }
+        let (w, seen) = fake_worker(status, move |_| reply.clone()).await;
+        ctx.worker = Some(w);
+        let out = get_diagnostics(Arc::new(ctx), diagnostics(path)).await;
+        let seen = seen.lock().unwrap().clone();
+        (out, seen)
+    }
+
+    #[tokio::test]
+    async fn diagnostics_of_a_folder_are_one_line_each_with_headers() {
+        let reply = json!({"result": {
+            "diagnostics": [
+                {"path": "Assets/Other.cs", "line": 3, "column": 9, "id": "CS1061", "message": "a | b"},
+                {"path": "Assets/Player.cs", "line": 1, "column": 2, "id": "CS0103", "message": "no", "projects": ["Lib(net48)", "Lib(net8.0)"]}
+            ],
+            "total": 5, "notInProject": ["Assets/N1.cs", "Assets/N2.cs", "Assets/N3.cs", "Assets/N4.cs"],
+            "guessed": [{"path": "Assets/Player.cs", "project": "Game"}, {"path": "Assets/Other.cs", "project": "Assembly-CSharp"},
+                        {"path": "Assets/Z.cs", "project": "Game"}],
+            "failedAnalyzers": ["X.dll", "Y"], "projectErrors": [format!("CS0006: {}", "x".repeat(300)), "CS5001: main"],
+            "inactiveBranches": 3, "inactiveFiles": 2, "reloading": true
+        }});
+        let (out, seen) = diagnose(
+            json!({"state": "degraded", "unresolvedReferences": 3}),
+            reply,
+            "Assets",
+        )
+        .await;
+        assert_eq!(
+            out.unwrap().lines().collect::<Vec<_>>(),
+            [
+                "[WARN:DEGRADED unresolved_refs=3 note=\"results may be incomplete\"]",
+                "[NOTE:RELOADING note=\"the projects are being reloaded; answered from the previous load (file edits are applied)\"]",
+                "[NOTE:TRUNCATED shown=2 total=5]",
+                "[NOTE:PROJECT_GUESSED project=Assembly-CSharp files=1]",
+                "[NOTE:PROJECT_GUESSED project=Game files=2]",
+                "[WARN:NOT_CHECKED files=4 paths=\"Assets/N1.cs, Assets/N2.cs, Assets/N3.cs\"]",
+                "[WARN:ANALYZER_FAILED names=\"X.dll, Y\"]",
+                &format!(
+                    "[WARN:PROJECT_ERRORS count=2 first=\"CS0006: {}...\"]",
+                    "x".repeat(192)
+                ),
+                "[NOTE:PREPROCESSOR inactive_branches=3 files=2]",
+                "[ERROR] Assets/Other.cs:3:9 | CS1061 | a \\| b",
+                "[ERROR] Assets/Player.cs:1:2 | CS0103 | no | projects=Lib(net48), Lib(net8.0)",
+                "... (+3 more items omitted; refine filter or raise limit)",
+            ]
+        );
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0]["method"], "getDiagnostics");
+        assert_eq!(
+            seen[0]["params"],
+            json!({"paths": ["Assets/N1.cs", "Assets/N2.cs", "Assets/N3.cs", "Assets/N4.cs", "Assets/Other.cs", "Assets/Player.cs"], "limit": 50})
+        );
+    }
+
+    #[tokio::test]
+    async fn no_errors_is_stated_with_the_number_of_checked_files() {
+        let (out, seen) = diagnose(ready(), no_errors(), "Assets/Player.cs").await;
+        assert_eq!(out.unwrap(), "[NOTE:NO_ERRORS files=1]\n");
+        assert_eq!(seen[0]["params"]["paths"], json!(["Assets/Player.cs"]));
+
+        let mut one_skipped = no_errors();
+        one_skipped["result"]["notInProject"] = json!(["Assets/Other.cs"]);
+        let (out, _) = diagnose(ready(), one_skipped, "Assets").await;
+        assert!(
+            out.unwrap()
+                .starts_with("[NOTE:NO_ERRORS files=1]\n[WARN:NOT_CHECKED files=1 ")
+        );
+    }
+
+    #[tokio::test]
+    async fn files_outside_every_project_are_an_error() {
+        let mut none = no_errors();
+        none["result"]["notInProject"] = json!(["Assets/Other.cs", "Assets/Player.cs"]);
+        let (out, _) = diagnose(ready(), none, "Assets").await;
+        let e = out.unwrap_err();
+        assert!(e.starts_with("no answer from the semantic layer: "), "{e}");
+        assert!(e.contains("not in any loaded project"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn invalid_targets_are_refused_without_asking_the_worker() {
+        for path in [
+            ".",
+            "",
+            "Assets/..",
+            "Assets/Nope.cs",
+            "Assets/note.txt",
+            "../x.cs",
+        ] {
+            let (d, mut ctx) = sample();
+            std::fs::write(d.path().join("Assets/note.txt"), "x").unwrap();
+            let (w, seen) = fake_worker(ready(), |_| no_errors()).await;
+            ctx.worker = Some(w);
+            let out = get_diagnostics(Arc::new(ctx), diagnostics(path)).await;
+            assert!(out.is_err(), "{path}: {out:?}");
+            assert!(seen.lock().unwrap().is_empty(), "{path}");
+        }
+        let (d, ctx) = sample();
+        std::fs::create_dir(d.path().join("Assets/Empty")).unwrap();
+        let out = get_diagnostics(Arc::new(ctx), diagnostics("Assets/Empty")).await;
+        assert_eq!(out.unwrap(), "[NOTE:NO_FILES path=\"Assets/Empty\"]\n");
+    }
+
+    #[tokio::test]
+    async fn diagnostics_never_fall_back_to_a_guess() {
+        let (_d, ctx) = sample();
+        let e = get_diagnostics(Arc::new(ctx), diagnostics("Assets"))
+            .await
+            .unwrap_err();
+        assert!(e.contains("no C# worker"), "{e}");
+        for (status, reply, reason) in [
+            (json!({"state": "loading"}), no_errors(), "still loading"),
+            (
+                json!({"state": "failed", "message": "boom"}),
+                no_errors(),
+                "boom",
+            ),
+            (
+                ready(),
+                json!({"error": {"code": -32001, "message": "cannot read a file"}}),
+                "cannot read a file",
+            ),
+            (ready(), json!({"result": {}}), "unexpected reply"),
+        ] {
+            let (out, _) = diagnose(status, reply, "Assets").await;
+            let e = out.unwrap_err();
+            assert!(e.contains(reason), "{reason}: {e}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_limit_is_at_most_200() {
+        for (limit, sent) in [(0, 1), (999, 200)] {
+            let (_d, mut ctx) = sample();
+            let (w, seen) = fake_worker(ready(), |_| no_errors()).await;
+            ctx.worker = Some(w);
+            let q = DiagnosticsQuery {
+                limit,
+                ..diagnostics("Assets")
+            };
+            get_diagnostics(Arc::new(ctx), q).await.unwrap();
+            assert_eq!(seen.lock().unwrap()[0]["params"]["limit"], sent);
         }
     }
 }

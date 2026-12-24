@@ -26,6 +26,12 @@ public sealed class WorkspaceHost
     /// <summary>警告に並べる最大数（残りは件数だけ出す）。</summary>
     const int MaxWarnings = 10;
 
+    /// <summary>
+    /// Unity は、プロジェクトのパスを書いたこの名前のファイルを、最初の追加ファイルとしてコンパイラに渡す。csproj には書かない。
+    /// これを読む生成器(Netcode for Entities など)は、ないと例外で止まる。ディスクのファイルは読まず、中身を作って渡す。
+    /// </summary>
+    const string ProjectPathFile = ".UnityAdditionalFile.txt";
+
     static readonly DirectoryAnalyzerLoader s_analyzerLoader = new();
 
     /// <summary>
@@ -39,6 +45,7 @@ public sealed class WorkspaceHost
     /// <param name="Layout">.NET で、読み込んだ時点のプロジェクトとフォルダの対応。</param>
     /// <param name="GeneratorOutput">.NET で、読み込んだ時点にソースジェネレーターの出力を持つプロジェクトがあるか(裏で調べる)。</param>
     /// <param name="Background">裏の調べ(<paramref name="GeneratorOutput"/>)の取り消し。読み直しで差し替えたら取り消す。</param>
+    /// <param name="MissingAnalyzers">csproj に書いてあるのにディスクにないアナライザーの名前。</param>
     sealed record State(
         Solution Solution,
         string Root,
@@ -47,7 +54,8 @@ public sealed class WorkspaceHost
         bool Dotnet = false,
         DotnetLayout? Layout = null,
         Task<bool>? GeneratorOutput = null,
-        CancellationTokenSource? Background = null);
+        CancellationTokenSource? Background = null,
+        IReadOnlyDictionary<ProjectId, IReadOnlyList<string>>? MissingAnalyzers = null);
 
     readonly object _writeGate = new();
     readonly object _changesGate = new();
@@ -258,10 +266,22 @@ public sealed class WorkspaceHost
                     0,
                     [$"reload failed ({status.Message}); still using the previous projects"]);
         }
+        // MSBuildWorkspace は、ない DLL を UnresolvedAnalyzerReference で入れる。残すと、Roslyn の参照の検索が例外で止まる
+        var missingAnalyzers = new Dictionary<ProjectId, IReadOnlyList<string>>();
+        foreach (var project in solution.Projects)
+        {
+            var missing = project.AnalyzerReferences.OfType<UnresolvedAnalyzerReference>().ToList();
+            missingAnalyzers[project.Id] = [.. missing.Select(r => Path.GetFileName(r.FullPath))];
+            solution = missing.Aggregate(solution, (s, r) => s.RemoveAnalyzerReference(project.Id, r));
+            foreach (var reference in project.AnalyzerReferences)
+            {
+                DiagnosticsFinder.WatchLoadFailures(reference);
+            }
+        }
         var layout = DotnetLayout.Create(solution, root, before);
         var background = new CancellationTokenSource();
         Volatile.Write(ref _state, new State(
-            solution, root, null, status, Dotnet: true, layout, HasGeneratorOutputAsync(solution, background.Token), background));
+            solution, root, null, status, Dotnet: true, layout, HasGeneratorOutputAsync(solution, background.Token), background, missingAnalyzers));
         previous?.Background?.Cancel(); // 古い Solution のジェネレーターを動かし続けない
         _looseFiles.Clear();
         _removedDotnetFiles.Clear();
@@ -372,6 +392,17 @@ public sealed class WorkspaceHost
                 return Guid.NewGuid().ToString(); // 分からないものは、変わったことにする
             }
         }
+        static IEnumerable<string> RuleSets(UnityCsproj p)
+        {
+            try
+            {
+                return p.RuleSet is null ? [] : [p.RuleSet, .. RuleSet.GetEffectiveIncludesFromFile(p.RuleSet)];
+            }
+            catch (Exception)
+            {
+                return [p.RuleSet!]; // 読めないことは Build が知らせる(例外の型は、Roslyn が公開していない)
+            }
+        }
         var text = string.Join('\n', projects.SelectMany(p => (IEnumerable<string>)
         [
             $"{p.Path}|{p.Name}|{p.AssemblyName}|{p.LangVersion}|{p.Nullable}|{p.AllowUnsafeBlocks}",
@@ -379,6 +410,8 @@ public sealed class WorkspaceHost
             "dlls", .. p.HintPaths.Select(Stamp),
             "projects", .. p.ProjectReferences,
             "analyzers", .. p.Analyzers.Select(Stamp),
+            "additional", .. p.AdditionalFiles.Select(Stamp),
+            "severities", $"{p.TreatWarningsAsErrors}", .. RuleSets(p).Select(Stamp), .. p.WarningsAsErrors, "not", .. p.WarningsNotAsErrors, "nowarn", .. p.NoWarn,
         ]));
         // 大きなプロジェクトでは何 MB にもなるので、ハッシュだけを持つ
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
@@ -454,6 +487,7 @@ public sealed class WorkspaceHost
                 if (!analyzers.TryGetValue(a, out var ar))
                 {
                     ar = new AnalyzerFileReference(a, s_analyzerLoader);
+                    DiagnosticsFinder.WatchLoadFailures(ar);
                     analyzers[a] = ar;
                 }
                 analyzerRefs.Add(ar);
@@ -484,6 +518,15 @@ public sealed class WorkspaceHost
                 OutputKind.DynamicallyLinkedLibrary,
                 allowUnsafe: p.AllowUnsafeBlocks,
                 nullableContextOptions: nullable);
+            try
+            {
+                compilationOptions = p.ApplySeverities(compilationOptions);
+            }
+            catch (InvalidDataException e)
+            {
+                shape = null; // 一時的に開けないだけかもしれないので、次は全体を作り直す
+                warnings.Add($"failed to read {Path.GetFileName(p.RuleSet)}: {e.Message}");
+            }
 
             infos.Add(ProjectInfo.Create(
                 id,
@@ -497,7 +540,12 @@ public sealed class WorkspaceHost
                 documents: documents,
                 projectReferences: projectRefs,
                 metadataReferences: metadata,
-                analyzerReferences: analyzerRefs));
+                analyzerReferences: analyzerRefs,
+                additionalDocuments: p.AdditionalFiles.Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Select(f => (Path: f, Text: ReadAdditional(f)))
+                    .Prepend((Path: Path.Combine(root, p.AssemblyName + ProjectPathFile), Text: SourceText.From(root, Encoding.UTF8)))
+                    // Roslyn は追加ファイルを ID の順に並べる。乱数の ID では、読み込むたびに順番が変わる(0 の ID は使えない)
+                    .Select((f, i) => CreateDocument(DocumentId.CreateFromSerialized(id, new Guid(i + 1, 0, 0, new byte[8])), f.Path, f.Text))));
         }
 
         foreach (var m in missingReferences)
@@ -516,7 +564,10 @@ public sealed class WorkspaceHost
             infos.Sum(i => i.Documents.Count),
             missingReferences.Count,
             Limit(warnings));
-        return new State(solution, root, shape, status);
+        // UnresolvedAnalyzerReference を入れると、Roslyn の参照の検索が例外で止まるので、名前だけを覚える
+        var missingAnalyzers = projects.ToDictionary(
+            p => ids[p.Path], p => (IReadOnlyList<string>)[.. p.Analyzers.Where(a => !File.Exists(a)).Select(a => Path.GetFileName(a))]);
+        return new State(solution, root, shape, status, MissingAnalyzers: missingAnalyzers);
     }
 
     internal static IReadOnlyList<string> Limit(List<string> warnings)
@@ -531,8 +582,11 @@ public sealed class WorkspaceHost
     }
 
     static DocumentInfo CreateDocument(ProjectId project, string path, SourceText text) =>
+        CreateDocument(DocumentId.CreateNewId(project, path), path, text);
+
+    static DocumentInfo CreateDocument(DocumentId id, string path, SourceText text) =>
         DocumentInfo.Create(
-            DocumentId.CreateNewId(project, path),
+            id,
             Path.GetFileName(path),
             loader: TextLoader.From(TextAndVersion.Create(text, VersionStamp.Create(), path)),
             filePath: path);
@@ -564,6 +618,19 @@ public sealed class WorkspaceHost
         // 壊れた DLL やネイティブ DLL（.NET のアセンブリでないもの）をここで弾く
         System.Reflection.AssemblyName.GetAssemblyName(path);
         return MetadataReference.CreateFromFile(path);
+    }
+
+    /// <summary>読めなければ空にする。診断のたびに読み直し、読めないことはそのときに知らせる。</summary>
+    static SourceText ReadAdditional(string path)
+    {
+        try
+        {
+            return ReadText(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return SourceText.From("", Encoding.UTF8);
+        }
     }
 
     static SourceText ReadText(string path) => SourceText.From(File.ReadAllText(path, Encoding.UTF8), Encoding.UTF8);
@@ -903,6 +970,119 @@ public sealed class WorkspaceHost
         }
         var result = await ExpressionInspector.InspectAsync(state.Root, state.Solution, path, line, column, ct);
         return state.Dotnet && reloading ? result with { Reloading = true } : result;
+    }
+
+    /// <summary>
+    /// <paramref name="paths"/>(ルートからの相対)のエラー。監視の通知は保存より遅れるので、対象のファイルはディスクの中身で調べる。
+    /// そのための変更は、この答えにだけ使う。残すと、推測で足したファイルがほかのツールの答えを変える。
+    /// </summary>
+    public async Task<DiagnosticsResult> GetDiagnosticsAsync(IReadOnlyList<string> paths, int limit, CancellationToken ct)
+    {
+        var (state, reloading) = await CurrentAsync(ct);
+        HashSet<string> loose;
+        lock (_writeGate)
+        {
+            state = _state!; // _looseFiles と同じ時点のものにそろえる
+            loose = _looseFiles.Select(f => FullPath(state.Root, f)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+        var solution = state.Solution;
+        var targets = new Dictionary<DocumentId, string>();
+        var notInProject = new List<string>();
+        var guessed = new List<GuessedFile>();
+        try
+        {
+            Func<string, SourceText> read = state.Dotnet ? DotnetLoader.ReadText : ReadText;
+            var texts = ReadInParallel(paths.Select(p => FullPath(state.Root, p)), read, StringComparer.Ordinal);
+            foreach (var path in paths.Distinct(StringComparer.Ordinal))
+            {
+                var full = FullPath(state.Root, path);
+                var ids = DocumentIds(solution, full);
+                if (ids.Count == 0 && !state.Dotnet && ProjectForNewFile(solution, state.Root, full) is { } project)
+                {
+                    var document = CreateDocument(project.Id, full, texts[full].Value);
+                    solution = solution.AddDocument(document);
+                    ids = [document.Id];
+                    loose.Add(full);
+                }
+                if (ids.Count == 0)
+                {
+                    notInProject.Add(path);
+                    continue;
+                }
+                foreach (var id in ids)
+                {
+                    targets[id] = path;
+                    if (!texts[full].Value.ContentEquals(await solution.GetDocument(id)!.GetTextAsync(ct)))
+                    {
+                        solution = solution.WithDocumentText(id, texts[full].Value);
+                    }
+                }
+                if (loose.Contains(full))
+                {
+                    guessed.Add(new GuessedFile(path, solution.GetProject(ids[0].ProjectId)!.Name));
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            throw new RpcException(RpcException.RequestFailed, $"cannot read a file: {e.Message}");
+        }
+        if (!state.Dotnet)
+        {
+            // .NET では、消えたファイルも Rust が聞く前に知らせる
+            var projects = targets.Keys.Select(d => d.ProjectId).ToHashSet();
+            solution = solution.RemoveDocuments([.. projects
+                .SelectMany(id => solution.GetProject(id)!.Documents)
+                .Where(d => !targets.ContainsKey(d.Id) && !File.Exists(d.FilePath))
+                .Select(d => d.Id)]);
+        }
+        (solution, var missing) = await RefreshSettingsAsync(solution, targets.Keys.Select(d => d.ProjectId).Distinct().ToList(), state, ct);
+        var result = await DiagnosticsFinder.FindAsync(state.Root, solution, targets, limit, state.Dotnet, ct);
+        return result with
+        {
+            NotInProject = notInProject,
+            Guessed = guessed,
+            FailedAnalyzers = [.. result.FailedAnalyzers
+                .Concat(targets.Keys.Select(d => d.ProjectId).Distinct().SelectMany(id => state.MissingAnalyzers?.GetValueOrDefault(id) ?? []))
+                .Distinct()
+                .Order(StringComparer.Ordinal)],
+            ProjectErrors = [.. missing, .. result.ProjectErrors],
+            Reloading = state.Dotnet && reloading ? true : null,
+        };
+    }
+
+    /// <summary>
+    /// 追加ファイルと .editorconfig をディスクの中身に合わせる。監視は .cs と csproj の変更しか知らせない。
+    /// </summary>
+    static async Task<(Solution Solution, IReadOnlyList<string> Missing)> RefreshSettingsAsync(
+        Solution solution, IReadOnlyList<ProjectId> projects, State state, CancellationToken ct)
+    {
+        var missing = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var project in projects.Select(id => solution.GetProject(id)!))
+        {
+            foreach (var document in project.AdditionalDocuments.Concat(project.AnalyzerConfigDocuments))
+            {
+                if (document.FilePath is not { } path || path.EndsWith(ProjectPathFile, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                try
+                {
+                    var text = state.Dotnet ? DotnetLoader.ReadText(path) : ReadText(path);
+                    if (!text.ContentEquals(await document.GetTextAsync(ct)))
+                    {
+                        solution = document is AnalyzerConfigDocument
+                            ? solution.WithAnalyzerConfigDocumentText(document.Id, text)
+                            : solution.WithAdditionalDocumentText(document.Id, text);
+                    }
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    missing.Add($"cannot read {RelativePath(state.Root, path) ?? path}");
+                }
+            }
+        }
+        return (solution, [.. missing]);
     }
 
     /// <summary>前に届いた変更が反映されるのを待ってからの、今の中身。</summary>

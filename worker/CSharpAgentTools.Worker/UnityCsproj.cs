@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Runtime.Loader;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace CSharpAgentTools.Worker;
@@ -23,8 +24,50 @@ internal sealed record UnityCsproj(
     IReadOnlyList<string> DefineConstants,
     string? LangVersion,
     string? Nullable,
-    bool AllowUnsafeBlocks)
+    bool AllowUnsafeBlocks,
+    IReadOnlyList<string> AdditionalFiles,
+    IReadOnlyList<string> NoWarn,
+    IReadOnlyList<string> WarningsAsErrors,
+    IReadOnlyList<string> WarningsNotAsErrors,
+    bool TreatWarningsAsErrors,
+    string? RuleSet)
 {
+    /// <summary>
+    /// 重大度の指定を当てる。組み合わせの決まりと <c>nullable</c> の展開を csc と同じにするため、csc の引数の解析に任せる。
+    /// </summary>
+    /// <exception cref="InvalidDataException">ruleset を読めない。</exception>
+    public CSharpCompilationOptions ApplySeverities(CSharpCompilationOptions options)
+    {
+        // MSBuild の Csc タスクが渡すのと同じ順。ソースと出力の名前は、ないとエラーになるので仮のものを渡す
+        List<string> args = ["/target:library", "/out:a.dll", "a.cs"];
+        void Add(string option, IReadOnlyList<string> ids)
+        {
+            if (ids.Count > 0)
+            {
+                args.Add(option + string.Join(',', ids));
+            }
+        }
+        if (RuleSet is { } path)
+        {
+            args.Add("/ruleset:" + path);
+        }
+        if (TreatWarningsAsErrors)
+        {
+            args.Add("/warnaserror+");
+        }
+        Add("/warnaserror+:", WarningsAsErrors);
+        Add("/warnaserror-:", WarningsNotAsErrors);
+        Add("/nowarn:", NoWarn);
+        var parsed = CSharpCommandLineParser.Default.Parse(args, System.IO.Path.GetDirectoryName(Path), sdkDirectory: null);
+        if (parsed.Errors.FirstOrDefault(e => e.Severity == DiagnosticSeverity.Error) is { } error)
+        {
+            throw new InvalidDataException(error.GetMessage(System.Globalization.CultureInfo.InvariantCulture));
+        }
+        return options
+            .WithGeneralDiagnosticOption(parsed.CompilationOptions.GeneralDiagnosticOption)
+            .WithSpecificDiagnosticOptions(parsed.CompilationOptions.SpecificDiagnosticOptions);
+    }
+
     public static UnityCsproj Load(string path)
     {
         var dir = System.IO.Path.GetDirectoryName(path)!;
@@ -41,6 +84,12 @@ internal sealed record UnityCsproj(
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
+        IReadOnlyList<string> Ids(string element) => All(element)
+            .SelectMany(e => e.Value.Split([';', ',', ' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+            .Where(s => !s.StartsWith("$(", StringComparison.Ordinal))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
         var name = System.IO.Path.GetFileNameWithoutExtension(path);
         return new UnityCsproj(
             path,
@@ -55,7 +104,13 @@ internal sealed record UnityCsproj(
             defines,
             Last("LangVersion"),
             Last("Nullable"),
-            string.Equals(Last("AllowUnsafeBlocks"), "true", StringComparison.OrdinalIgnoreCase));
+            string.Equals(Last("AllowUnsafeBlocks"), "true", StringComparison.OrdinalIgnoreCase),
+            Includes("AdditionalFiles"),
+            Ids("NoWarn"),
+            Ids("WarningsAsErrors"),
+            Ids("WarningsNotAsErrors"),
+            string.Equals(Last("TreatWarningsAsErrors"), "true", StringComparison.OrdinalIgnoreCase),
+            Last("CodeAnalysisRuleSet") is { } ruleSet ? Full(ruleSet) : null);
     }
 }
 

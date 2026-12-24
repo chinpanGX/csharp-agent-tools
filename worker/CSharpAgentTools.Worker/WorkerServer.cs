@@ -123,6 +123,7 @@ public sealed class WorkerServer(TextReader input, TextWriter output)
                 "initialize" => Initialize(parameters),
                 "findReferences" => await FindReferencesAsync(parameters),
                 "inspectExpression" => await InspectExpressionAsync(parameters),
+                "getDiagnostics" => await GetDiagnosticsAsync(parameters),
                 _ => throw new RpcException(RpcException.MethodNotFound, $"method not found: {method}"),
             };
             var response = new JsonObject
@@ -285,6 +286,21 @@ public sealed class WorkerServer(TextReader input, TextWriter output)
         int? byteOffset = parameters["byteOffset"] is null ? null : GetInt(parameters, "byteOffset");
         return await _host.InspectExpressionAsync(
             path, GetInt(parameters, "line"), GetInt(parameters, "column"), _stopping.Token, byteOffset);
+    }
+
+    async Task<object> GetDiagnosticsAsync(JsonObject parameters)
+    {
+        var paths = (parameters["paths"] as JsonArray ?? [])
+            .Select(p => p is JsonValue v && v.TryGetValue<string>(out var s) ? s : null)
+            .ToList();
+        if (paths.Count == 0 || paths.Any(string.IsNullOrEmpty))
+        {
+            throw new RpcException(RpcException.InvalidParams, "paths must be a non-empty array of paths");
+        }
+        // Rust は 30 秒で諦める。そのあとも調べ続けると、尋ね直すたびに重い計算が重なる
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+        cts.CancelAfter(TimeSpan.FromSeconds(31));
+        return await _host.GetDiagnosticsAsync([.. paths.Select(p => p!)], GetInt(parameters, "limit"), cts.Token);
     }
 
     static string? GetString(JsonObject obj, string name) =>
