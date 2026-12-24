@@ -293,10 +293,10 @@ defined_at | assembly System.Linq
 - 返すのはエラーだけです。コンパイラ、プロジェクトのアナライザー、ソースジェネレーターのエラーを返します。警告は返しません
 - エラーがなければ `[NOTE:NO_ERRORS files=N]` を返します。`N` は、調べたファイルの数です
 - `projects=` は、一部のプロジェクトかターゲットだけでエラーになるときに付きます
-- 対象のファイルは、呼んだ時点のディスクの中身で調べます。対象の外のファイルは、監視の通知が届くまで反映しません
+- 対象のファイルは、呼んだ時点のディスクの中身で調べます。対象の外のファイルの変更は、監視の通知が届くまで反映しません
 - `#pragma warning disable` などで抑えたエラーは返しません
 - 重大度の設定は、プロジェクトに合わせます
-  - Unity では、csproj の `NoWarn`、`TreatWarningsAsErrors`、`WarningsAsErrors`、`CodeAnalysisRuleSet` を使います。`.editorconfig` は使いません
+  - Unity では、csproj の `NoWarn`、`TreatWarningsAsErrors`、`WarningsAsErrors`、`WarningsNotAsErrors`、`CodeAnalysisRuleSet` を使います。`.editorconfig` は使いません。ruleset の中身の変更は、csproj を読み直すまで反映しません
   - .NET では、MSBuild が読んだ設定を使います。`.editorconfig` の変更はすぐ反映します。新しく足した `.editorconfig` は、プロジェクトを読み直すまで反映しません
 - コンパイラがコードを出力するときだけに出すエラー（`CS4007` など）は返しません。確かめるには、ビルドしてください
 - 近似はしません。ワーカーがない、読み込み中、30 秒以内に答えないなどのときは、理由を付けてエラーにします。どのプロジェクトにも入っていないファイルも同じです

@@ -103,6 +103,23 @@ public sealed class DiagnosticsTests : IDisposable
         }
         """);
 
+    /// <summary>追加ファイルの中身だけで診断が変わり、生成物は変わらないジェネレーター。</summary>
+    static readonly Lazy<string> s_checkingGenerator = Build("CheckingGenerators", """
+        using System.Collections.Immutable;
+        using System.Linq;
+        using Microsoft.CodeAnalysis;
+        [Generator]
+        public sealed class CheckingGenerator : IIncrementalGenerator
+        {
+            static readonly DiagnosticDescriptor Rule = new DiagnosticDescriptor("TG0009", "t", "broken rules", "Test", DiagnosticSeverity.Error, true);
+            public void Initialize(IncrementalGeneratorInitializationContext context) =>
+                context.RegisterSourceOutput(context.AdditionalTextsProvider.Where(t => t.Path.EndsWith("rules.txt")), (c, t) =>
+                {
+                    if (t.GetText().ToString() != "ok") c.ReportDiagnostic(Diagnostic.Create(Rule, Location.None));
+                });
+        }
+        """);
+
     static Lazy<string> Build(string name, string source) => new(() =>
         FakeUnityProject.BuildDll(name, source, typeof(Compilation).Assembly.Location, typeof(CSharpCompilation).Assembly.Location));
 
@@ -248,6 +265,84 @@ public sealed class DiagnosticsTests : IDisposable
 
         Load(source, "<WarningsAsErrors>TA0003;$(Other)</WarningsAsErrors>", Analyzer(s_analyzer.Value));
         Assert.Equal(["Assets/A.cs:1:7 TA0003"], Lines(await Get("Assets/A.cs")));
+    }
+
+    [Theory]
+    // 期待値は csc と同じ。ruleset の Warning も、TreatWarningsAsErrors ではエラーになる
+    [InlineData("<TreatWarningsAsErrors>true</TreatWarningsAsErrors><CodeAnalysisRuleSet>Warn.ruleset</CodeAnalysisRuleSet>", new[] { "CS0168" })]
+    [InlineData("<TreatWarningsAsErrors>true</TreatWarningsAsErrors><WarningsNotAsErrors>0168</WarningsNotAsErrors>", new string[0])]
+    [InlineData("<WarningsAsErrors>CS0168</WarningsAsErrors><NoWarn>168</NoWarn>", new string[0])]
+    [InlineData("<Nullable>enable</Nullable><WarningsAsErrors>nullable</WarningsAsErrors>", new[] { "CS8603" })]
+    [InlineData("<Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors><NoWarn>nullable</NoWarn>", new[] { "CS0168" })]
+    public async Task SeverityOptionsAreCombinedAsTheCompilerDoes(string properties, string[] expected)
+    {
+        _p.Write("Warn.ruleset", """
+            <?xml version="1.0" encoding="utf-8"?>
+            <RuleSet Name="Warn" ToolsVersion="16.0"><Rules AnalyzerId="a" RuleNamespace="a"><Rule Id="CS0168" Action="Warning" /></Rules></RuleSet>
+            """);
+        Load("class A { void M() { int unused; } string N() { return null; } }\n", properties);
+
+        Assert.Equal(expected, (await Get("Assets/A.cs")).Diagnostics.Select(d => d.Id));
+    }
+
+    [Fact]
+    public async Task ChangedIncludeOfTheRulesetIsAppliedByAReload()
+    {
+        void Rules(string action) => _p.Write("Inner.ruleset", $"""
+            <?xml version="1.0" encoding="utf-8"?>
+            <RuleSet Name="Inner" ToolsVersion="16.0"><Rules AnalyzerId="a" RuleNamespace="a"><Rule Id="CS0168" Action="{action}" /></Rules></RuleSet>
+            """);
+        Rules("None");
+        _p.Write("Outer.ruleset", """
+            <?xml version="1.0" encoding="utf-8"?>
+            <RuleSet Name="Outer" ToolsVersion="16.0"><Include Path="Inner.ruleset" Action="Default" /></RuleSet>
+            """);
+        Load("class A { void M() { int unused; } }\n", "<CodeAnalysisRuleSet>Outer.ruleset</CodeAnalysisRuleSet>");
+        Assert.Empty((await Get("Assets/A.cs")).Diagnostics);
+
+        Rules("Error");
+        _host.Load(_p.Root);
+
+        Assert.Equal(["CS0168"], (await Get("Assets/A.cs")).Diagnostics.Select(d => d.Id));
+    }
+
+    [Theory]
+    [InlineData("all")]
+    [InlineData("implementations")]
+    public async Task MissingAnalyzerDoesNotBreakTheReferenceSearch(string kind)
+    {
+        Load("class A { public virtual void M() { } }\nclass B : A { public override void M() { } }\n", items: Analyzer("Tools/Gone.dll"));
+
+        var r = await _host.FindReferencesAsync("Assets/A.cs", 1, 31, kind, CancellationToken.None);
+
+        Assert.Contains(r.References, x => x.Line == 2);
+        Assert.Equal(["Gone.dll"], (await Get("Assets/A.cs")).FailedAnalyzers);
+    }
+
+    [Fact]
+    public async Task ErrorsOfGeneratorsFollowTheAdditionalFiles()
+    {
+        _p.Write("rules.txt", "ok");
+        Load("class A { }\n", items: Analyzer(s_checkingGenerator.Value) + "<AdditionalFiles Include=\"rules.txt\" />");
+        Assert.Empty((await Get("Assets/A.cs")).ProjectErrors);
+
+        _p.Write("rules.txt", "broken");
+        Assert.Single((await Get("Assets/A.cs")).ProjectErrors);
+
+        _p.Write("rules.txt", "ok");
+        Assert.Empty((await Get("Assets/A.cs")).ProjectErrors);
+    }
+
+    [Fact]
+    public async Task DeletedFilesAreLeftOutWithoutANotification()
+    {
+        _p.Write("Assets/A.cs", "class A { }\n");
+        _p.Write("Assets/B.cs", "class B { A a; }\n");
+        _p.Csproj("Assembly-CSharp", ["Assets/A.cs", "Assets/B.cs"]);
+        _host.Load(_p.Root);
+        File.Delete(Path.Combine(_p.Root, "Assets/A.cs"));
+
+        Assert.Equal(["Assets/B.cs:1:11 CS0246"], Lines(await Get("Assets/B.cs")));
     }
 
     [Fact]

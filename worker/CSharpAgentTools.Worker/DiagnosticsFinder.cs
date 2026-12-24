@@ -39,7 +39,8 @@ public sealed record DiagnosticsResult(
 internal static class DiagnosticsFinder
 {
     /// <summary>ソースジェネレーターを動かした結果。</summary>
-    sealed record GeneratorRun(ImmutableArray<Diagnostic> Diagnostics, IReadOnlyList<string> Failed, IReadOnlyDictionary<SyntaxTree, string> Trees);
+    /// <param name="Options">動かしたときの追加ファイルと設定。これが変わっても、生成物が同じなら Compilation は変わらない。</param>
+    sealed record GeneratorRun(AnalyzerOptions Options, ImmutableArray<Diagnostic> Diagnostics, IReadOnlyList<string> Failed, IReadOnlyDictionary<SyntaxTree, string> Trees);
 
     /// <summary>読み込めなかった DLL。Roslyn は最初に読み込んだときの 1 回しか知らせないので、覚えておく。</summary>
     static readonly ConditionalWeakTable<AnalyzerReference, ConcurrentDictionary<string, bool>> s_loadFailures = [];
@@ -156,11 +157,12 @@ internal static class DiagnosticsFinder
 
     /// <summary>
     /// ソースジェネレーターのエラーと例外。Workspace はジェネレーターを動かすが、その診断を公開していないので、もう一度動かす。
-    /// 結果は、コンパイルが変わるまで使い回す。
+    /// 結果は、コンパイルか追加ファイルか設定が変わるまで使い回す。
     /// </summary>
     static async Task<GeneratorRun> RunGeneratorsAsync(Project project, Compilation compilation, CancellationToken ct)
     {
-        if (s_generatorRuns.TryGetValue(compilation, out var known))
+        var options = project.AnalyzerOptions;
+        if (s_generatorRuns.TryGetValue(compilation, out var known) && ReferenceEquals(known.Options, options))
         {
             return known;
         }
@@ -173,14 +175,14 @@ internal static class DiagnosticsFinder
             }
         }
         var generators = project.AnalyzerReferences.SelectMany(r => r.GetGenerators(project.Language)).ToList();
-        var run = new GeneratorRun([], [], trees);
+        var run = new GeneratorRun(options, [], [], trees);
         if (generators.Count > 0)
         {
             var driver = CSharpGeneratorDriver.Create(
                 generators,
-                project.AnalyzerOptions.AdditionalFiles,
+                options.AdditionalFiles,
                 (CSharpParseOptions?)project.ParseOptions,
-                project.AnalyzerOptions.AnalyzerConfigOptionsProvider);
+                options.AnalyzerConfigOptionsProvider);
             var result = driver
                 .RunGeneratorsAndUpdateCompilation(compilation.RemoveSyntaxTrees(trees.Keys), out _, out var diagnostics, ct)
                 .GetRunResult();
@@ -189,6 +191,7 @@ internal static class DiagnosticsFinder
                 Console.Error.WriteLine($"csharp-agent-tools-worker: generator {r.Generator.GetGeneratorType().FullName} failed: {r.Exception}");
             }
             run = new GeneratorRun(
+                options,
                 diagnostics,
                 [.. result.Results.Where(r => r.Exception is not null).Select(r => r.Generator.GetGeneratorType().Name)],
                 trees);

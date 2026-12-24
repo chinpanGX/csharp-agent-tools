@@ -297,7 +297,10 @@ public sealed class WorkerServer(TextReader input, TextWriter output)
         {
             throw new RpcException(RpcException.InvalidParams, "paths must be a non-empty array of paths");
         }
-        return await _host.GetDiagnosticsAsync([.. paths.Select(p => p!)], GetInt(parameters, "limit"), _stopping.Token);
+        // Rust は 30 秒で諦める。そのあとも調べ続けると、尋ね直すたびに重い計算が重なる
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+        cts.CancelAfter(TimeSpan.FromSeconds(31));
+        return await _host.GetDiagnosticsAsync([.. paths.Select(p => p!)], GetInt(parameters, "limit"), cts.Token);
     }
 
     static string? GetString(JsonObject obj, string name) =>

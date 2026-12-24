@@ -28,34 +28,44 @@ internal sealed record UnityCsproj(
     IReadOnlyList<string> AdditionalFiles,
     IReadOnlyList<string> NoWarn,
     IReadOnlyList<string> WarningsAsErrors,
+    IReadOnlyList<string> WarningsNotAsErrors,
     bool TreatWarningsAsErrors,
     string? RuleSet)
 {
-    /// <summary>ruleset、警告をエラーにする指定、<c>NoWarn</c> の順に当てる(あとのものを優先する)。</summary>
+    /// <summary>
+    /// 重大度の指定を当てる。組み合わせの決まりと <c>nullable</c> の展開を csc と同じにするため、csc の引数の解析に任せる。
+    /// </summary>
+    /// <exception cref="InvalidDataException">ruleset を読めない。</exception>
     public CSharpCompilationOptions ApplySeverities(CSharpCompilationOptions options)
     {
-        var general = ReportDiagnostic.Default;
-        var specific = new Dictionary<string, ReportDiagnostic>(StringComparer.OrdinalIgnoreCase);
-        if (RuleSet is { } path)
+        // MSBuild の Csc タスクが渡すのと同じ順。ソースと出力の名前は、ないとエラーになるので仮のものを渡す
+        List<string> args = ["/target:library", "/out:a.dll", "a.cs"];
+        void Add(string option, IReadOnlyList<string> ids)
         {
-            var rules = Microsoft.CodeAnalysis.RuleSet.LoadEffectiveRuleSetFromFile(path);
-            general = rules.GeneralDiagnosticOption;
-            foreach (var (id, severity) in rules.SpecificDiagnosticOptions)
+            if (ids.Count > 0)
             {
-                specific[id] = severity;
+                args.Add(option + string.Join(',', ids));
             }
         }
-        foreach (var id in WarningsAsErrors)
+        if (RuleSet is { } path)
         {
-            specific[id] = ReportDiagnostic.Error;
+            args.Add("/ruleset:" + path);
         }
-        foreach (var id in NoWarn)
+        if (TreatWarningsAsErrors)
         {
-            specific[id] = ReportDiagnostic.Suppress;
+            args.Add("/warnaserror+");
+        }
+        Add("/warnaserror+:", WarningsAsErrors);
+        Add("/warnaserror-:", WarningsNotAsErrors);
+        Add("/nowarn:", NoWarn);
+        var parsed = CSharpCommandLineParser.Default.Parse(args, System.IO.Path.GetDirectoryName(Path), sdkDirectory: null);
+        if (parsed.Errors.FirstOrDefault(e => e.Severity == DiagnosticSeverity.Error) is { } error)
+        {
+            throw new InvalidDataException(error.GetMessage(System.Globalization.CultureInfo.InvariantCulture));
         }
         return options
-            .WithGeneralDiagnosticOption(TreatWarningsAsErrors ? ReportDiagnostic.Error : general)
-            .WithSpecificDiagnosticOptions(specific);
+            .WithGeneralDiagnosticOption(parsed.CompilationOptions.GeneralDiagnosticOption)
+            .WithSpecificDiagnosticOptions(parsed.CompilationOptions.SpecificDiagnosticOptions);
     }
 
     public static UnityCsproj Load(string path)
@@ -74,11 +84,9 @@ internal sealed record UnityCsproj(
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
-        // 数字だけの ID は、コンパイラの診断
         IReadOnlyList<string> Ids(string element) => All(element)
             .SelectMany(e => e.Value.Split([';', ',', ' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
             .Where(s => !s.StartsWith("$(", StringComparison.Ordinal))
-            .Select(s => int.TryParse(s, out var number) ? $"CS{number:D4}" : s)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
@@ -100,6 +108,7 @@ internal sealed record UnityCsproj(
             Includes("AdditionalFiles"),
             Ids("NoWarn"),
             Ids("WarningsAsErrors"),
+            Ids("WarningsNotAsErrors"),
             string.Equals(Last("TreatWarningsAsErrors"), "true", StringComparison.OrdinalIgnoreCase),
             Last("CodeAnalysisRuleSet") is { } ruleSet ? Full(ruleSet) : null);
     }

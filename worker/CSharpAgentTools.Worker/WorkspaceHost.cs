@@ -45,6 +45,7 @@ public sealed class WorkspaceHost
     /// <param name="Layout">.NET で、読み込んだ時点のプロジェクトとフォルダの対応。</param>
     /// <param name="GeneratorOutput">.NET で、読み込んだ時点にソースジェネレーターの出力を持つプロジェクトがあるか(裏で調べる)。</param>
     /// <param name="Background">裏の調べ(<paramref name="GeneratorOutput"/>)の取り消し。読み直しで差し替えたら取り消す。</param>
+    /// <param name="MissingAnalyzers">Unity で、csproj に書いてあるのにディスクにないアナライザーの名前。</param>
     sealed record State(
         Solution Solution,
         string Root,
@@ -53,7 +54,8 @@ public sealed class WorkspaceHost
         bool Dotnet = false,
         DotnetLayout? Layout = null,
         Task<bool>? GeneratorOutput = null,
-        CancellationTokenSource? Background = null);
+        CancellationTokenSource? Background = null,
+        IReadOnlyDictionary<ProjectId, IReadOnlyList<string>>? MissingAnalyzers = null);
 
     readonly object _writeGate = new();
     readonly object _changesGate = new();
@@ -382,6 +384,17 @@ public sealed class WorkspaceHost
                 return Guid.NewGuid().ToString(); // 分からないものは、変わったことにする
             }
         }
+        static IEnumerable<string> RuleSets(UnityCsproj p)
+        {
+            try
+            {
+                return p.RuleSet is null ? [] : [p.RuleSet, .. RuleSet.GetEffectiveIncludesFromFile(p.RuleSet)];
+            }
+            catch (Exception)
+            {
+                return [p.RuleSet!]; // 読めないことは Build が知らせる(例外の型は、Roslyn が公開していない)
+            }
+        }
         var text = string.Join('\n', projects.SelectMany(p => (IEnumerable<string>)
         [
             $"{p.Path}|{p.Name}|{p.AssemblyName}|{p.LangVersion}|{p.Nullable}|{p.AllowUnsafeBlocks}",
@@ -390,7 +403,7 @@ public sealed class WorkspaceHost
             "projects", .. p.ProjectReferences,
             "analyzers", .. p.Analyzers.Select(Stamp),
             "additional", .. p.AdditionalFiles.Select(Stamp),
-            "severities", $"{p.TreatWarningsAsErrors}|{(p.RuleSet is { } r ? Stamp(r) : null)}", .. p.WarningsAsErrors, "nowarn", .. p.NoWarn,
+            "severities", $"{p.TreatWarningsAsErrors}", .. RuleSets(p).Select(Stamp), .. p.WarningsAsErrors, "not", .. p.WarningsNotAsErrors, "nowarn", .. p.NoWarn,
         ]));
         // 大きなプロジェクトでは何 MB にもなるので、ハッシュだけを持つ
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
@@ -461,13 +474,8 @@ public sealed class WorkspaceHost
             }
 
             var analyzerRefs = new List<AnalyzerReference>();
-            foreach (var a in p.Analyzers)
+            foreach (var a in p.Analyzers.Where(File.Exists))
             {
-                if (!File.Exists(a))
-                {
-                    analyzerRefs.Add(new UnresolvedAnalyzerReference(a)); // 何もしない。診断が、ないことを知らせる
-                    continue;
-                }
                 if (!analyzers.TryGetValue(a, out var ar))
                 {
                     ar = new AnalyzerFileReference(a, s_analyzerLoader);
@@ -506,9 +514,8 @@ public sealed class WorkspaceHost
             {
                 compilationOptions = p.ApplySeverities(compilationOptions);
             }
-            catch (Exception e)
+            catch (InvalidDataException e)
             {
-                // ruleset の中身が正しくないときの例外の型は、Roslyn が公開していない
                 shape = null; // 一時的に開けないだけかもしれないので、次は全体を作り直す
                 warnings.Add($"failed to read {Path.GetFileName(p.RuleSet)}: {e.Message}");
             }
@@ -549,7 +556,10 @@ public sealed class WorkspaceHost
             infos.Sum(i => i.Documents.Count),
             missingReferences.Count,
             Limit(warnings));
-        return new State(solution, root, shape, status);
+        // UnresolvedAnalyzerReference を入れると、Roslyn の参照の検索が例外で止まる。ないものは別に覚える
+        var missingAnalyzers = projects.ToDictionary(
+            p => ids[p.Path], p => (IReadOnlyList<string>)[.. p.Analyzers.Where(a => !File.Exists(a)).Select(a => Path.GetFileName(a))]);
+        return new State(solution, root, shape, status, MissingAnalyzers: missingAnalyzers);
     }
 
     internal static IReadOnlyList<string> Limit(List<string> warnings)
@@ -1009,12 +1019,25 @@ public sealed class WorkspaceHost
         {
             throw new RpcException(RpcException.RequestFailed, $"cannot read a file: {e.Message}");
         }
+        if (!state.Dotnet)
+        {
+            // .NET では、消えたファイルも Rust が聞く前に知らせる
+            var projects = targets.Keys.Select(d => d.ProjectId).ToHashSet();
+            solution = solution.RemoveDocuments([.. projects
+                .SelectMany(id => solution.GetProject(id)!.Documents)
+                .Where(d => !targets.ContainsKey(d.Id) && !File.Exists(d.FilePath))
+                .Select(d => d.Id)]);
+        }
         (solution, var missing) = await RefreshSettingsAsync(solution, targets.Keys.Select(d => d.ProjectId).Distinct().ToList(), state, ct);
         var result = await DiagnosticsFinder.FindAsync(state.Root, solution, targets, limit, state.Dotnet, ct);
         return result with
         {
             NotInProject = notInProject,
             Guessed = guessed,
+            FailedAnalyzers = [.. result.FailedAnalyzers
+                .Concat(targets.Keys.Select(d => d.ProjectId).Distinct().SelectMany(id => state.MissingAnalyzers?.GetValueOrDefault(id) ?? []))
+                .Distinct()
+                .Order(StringComparer.Ordinal)],
             ProjectErrors = [.. missing, .. result.ProjectErrors],
             Reloading = state.Dotnet && reloading ? true : null,
         };
