@@ -432,17 +432,8 @@ pub async fn find_unused_scripts(ctx: Arc<Context>, q: UnusedQuery) -> Result<St
         if !files.iter().all(|f| is_in_assets_or_packages(f)) {
             return Err(format!("path must be under Assets or Packages: {path}"));
         }
-        let mut sources = Vec::new();
-        for top in ["Assets", "Packages"] {
-            let dir = c.guard.root().join(top);
-            c.files_under(
-                &dir,
-                &|n| n.to_ascii_lowercase().ends_with(".cs"),
-                &mut sources,
-            );
-        }
-        let sources: Vec<String> = sources.iter().map(|f| c.guard.display(&f.path)).collect();
-        let used = assets::used_scripts(&c, &files);
+        let mut used = assets::used_scripts(&c, &files);
+        let sources = assets::sources(&c, &files, &mut used.missed);
         Ok((files, sources, used))
     })
     .await
@@ -949,6 +940,77 @@ mod tests {
         let out = find_unused_scripts(ctx, unused("Assets", 1)).await.unwrap();
         assert!(out.contains("unused=1 check=5]"), "{out}");
         assert!(out.contains("(+5 more items omitted"), "{out}");
+    }
+
+    /// 使っている場所を探すファイルと、アセットが使うスクリプト。
+    async fn searched(path: &str) -> (Value, Value) {
+        let (d, mut ctx) = sample();
+        let guid = |c: &str| c.repeat(32);
+        for (path, text) in [
+            ("Assets/Plugins/bin/New.cs", String::new()),
+            ("Assets/Samples~/Sample.cs", String::new()),
+            ("Packages/com.me.core/Core.cs", String::new()),
+            (
+                "Packages/com.me.core/Core.cs.meta",
+                format!("guid: {}\n", guid("a")),
+            ),
+            ("Packages/com.me.core/View.cs", String::new()),
+            (
+                "Packages/com.me.core/View.cs.meta",
+                format!("guid: {}\n", guid("b")),
+            ),
+            ("Library/PackageCache/com.you.ui@1.0.0/Ui.cs", String::new()),
+            (
+                "Library/PackageCache/com.you.ui@1.0.0/Ui.prefab",
+                format!(
+                    "%YAML 1.1\n--- !u!114 &1\nMonoBehaviour:\n  m_Script: {{fileID: 11500000, guid: {}, type: 3}}\n",
+                    guid("b")
+                ),
+            ),
+        ] {
+            let full = d.path().join(path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, text).unwrap();
+        }
+        let (w, seen) = fake_worker(ready(), |_| {
+            json!({"result": {"checked": 0, "inAssets": 0, "inCode": 0, "scripts": [], "notInProject": []}})
+        })
+        .await;
+        ctx.worker = Some(w);
+        find_unused_scripts(Arc::new(ctx), unused(path, 50))
+            .await
+            .unwrap();
+        let params = seen.lock().unwrap()[0]["params"].clone();
+        (params["sources"].clone(), params["attached"].clone())
+    }
+
+    #[tokio::test]
+    async fn uses_are_searched_in_folders_that_other_tools_skip() {
+        let (sources, _) = searched("Assets").await;
+        assert_eq!(
+            sources,
+            json!([
+                "Assets/Other.cs",
+                "Assets/Player.cs",
+                "Assets/Plugins/bin/New.cs",
+                "Packages/com.me.core/Core.cs",
+                "Packages/com.me.core/View.cs",
+            ])
+        );
+    }
+
+    /// パッケージは、ほかのパッケージのスクリプトを使える。
+    #[tokio::test]
+    async fn uses_of_a_package_are_searched_in_the_package_cache() {
+        let (sources, attached) = searched("Packages").await;
+        assert!(
+            sources
+                .as_array()
+                .unwrap()
+                .contains(&json!("Library/PackageCache/com.you.ui@1.0.0/Ui.cs")),
+            "{sources}"
+        );
+        assert_eq!(attached, json!(["Packages/com.me.core/View.cs"]));
     }
 
     /// partial のクラスの、聞かれていないほうのファイルがアセットで使われている。

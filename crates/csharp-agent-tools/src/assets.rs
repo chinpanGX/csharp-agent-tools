@@ -215,33 +215,70 @@ fn par_by_size<T: Sync, R: Send>(
     out
 }
 
-/// `Assets/` と `Packages/` のアセット。変わったファイルだけを読み直す。
-fn indexed(ctx: &Context) -> Scan {
+/// 使っている場所を探すフォルダ。
+const SEARCHED: &[&str] = &["Assets", "Packages"];
+
+/// `scripts` を使っている場所を探すフォルダ。パッケージは、ほかのパッケージのスクリプトを使える。
+fn folders_using(scripts: &[String]) -> &'static [&'static str] {
+    let is_in_package = |f: &String| {
+        f.split('/')
+            .next()
+            .is_some_and(|top| top.eq_ignore_ascii_case("Packages"))
+    };
+    match scripts.iter().any(is_in_package) {
+        true => &["Assets", "Packages", "Library/PackageCache"],
+        false => SEARCHED,
+    }
+}
+
+/// `scripts` を使っている場所を探す .cs。
+pub fn sources(ctx: &Context, scripts: &[String], missed: &mut Missed) -> Vec<String> {
     let (mut files, mut unreadable) = (Vec::new(), Vec::new());
-    for dir in ["Assets", "Packages"] {
-        collect(&ctx.guard.root().join(dir), &mut files, &mut unreadable);
+    for dir in folders_using(scripts) {
+        let dir = ctx.guard.root().join(dir);
+        collect(&dir, &|n| extension(n) == "cs", &mut files, &mut unreadable);
+    }
+    missed
+        .unreadable
+        .extend(unreadable.iter().map(|p| ctx.guard.display(p)));
+    let mut paths: Vec<_> = files.iter().map(|f| ctx.guard.display(&f.path)).collect();
+    paths.sort();
+    paths
+}
+
+/// `folders` のアセット。変わったファイルだけを読み直す。
+fn indexed(ctx: &Context, folders: &[&str]) -> Scan {
+    let (mut files, mut unreadable) = (Vec::new(), Vec::new());
+    let folders: Vec<_> = folders.iter().map(|f| ctx.guard.root().join(f)).collect();
+    for dir in &folders {
+        collect(dir, &may_hold_references, &mut files, &mut unreadable);
     }
     // 終わるまで持つ。同時に呼ばれたときに、同じファイルをそれぞれが読まないようにするため
     let mut known = ctx.assets.lock();
     let get = |f: &FileEntry| match known.get(&f.path) {
-        Some(i) if i.modified.is_some() && i.modified == f.modified && i.len == f.len => i.clone(),
-        _ => Arc::new(Indexed {
+        Some(i) if i.modified.is_some() && i.modified == f.modified && i.len == f.len => {
+            Some(i.clone())
+        }
+        _ => Some(Arc::new(Indexed {
             modified: f.modified,
             len: f.len,
-            content: read_content(&f.path),
-        }),
+            content: read_content(&f.path)?,
+        })),
     };
     let mut assets: Vec<_> = par_by_size(files, |f| f.len, get)
         .into_iter()
-        .map(|(f, i)| (f.path, i))
+        .filter_map(|(f, i)| Some((f.path, i?)))
         .collect();
     assets.sort_by_cached_key(|(p, _)| ctx.guard.display(p).to_lowercase());
+    // 今回見なかったフォルダの分は残す
+    known.retain(|p, _| !folders.iter().any(|f| p.starts_with(f)));
     // 開けなかったファイルは覚えない。次は開けるかもしれないので、読み直す
-    *known = assets
-        .iter()
-        .filter(|(_, i)| !matches!(i.content, Content::Unreadable))
-        .cloned()
-        .collect();
+    known.extend(
+        assets
+            .iter()
+            .filter(|(_, i)| !matches!(i.content, Content::Unreadable))
+            .cloned(),
+    );
     drop(known);
     let paths = |wanted: fn(&Content) -> bool| {
         assets
@@ -260,9 +297,15 @@ fn indexed(ctx: &Context) -> Scan {
     Scan { assets, missed }
 }
 
-/// Unity が取り込まないフォルダ（`.` で始まる、`~` で終わる）は見ない。
+/// 名前が `accept` に合うファイル。Unity が取り込まないフォルダ（`.` で始まる、`~` で終わる）は見ない。
+/// `bin` や `Temp` は、この中では Unity が取り込む普通のフォルダなので、`Context::files_under` は使えない。
 /// リンクの先はルートの外のことがあるので読まず、`unreadable` に入れる。
-fn collect(dir: &Path, out: &mut Vec<FileEntry>, unreadable: &mut Vec<PathBuf>) {
+fn collect(
+    dir: &Path,
+    accept: &dyn Fn(&str) -> bool,
+    out: &mut Vec<FileEntry>,
+    unreadable: &mut Vec<PathBuf>,
+) {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) => {
@@ -280,12 +323,12 @@ fn collect(dir: &Path, out: &mut Vec<FileEntry>, unreadable: &mut Vec<PathBuf>) 
             continue;
         }
         if kind.is_dir() {
-            collect(&e.path(), out, unreadable);
+            collect(&e.path(), accept, out, unreadable);
         } else if kind.is_symlink() {
-            if e.path().is_dir() || may_hold_references(&name) {
+            if e.path().is_dir() || accept(&name) {
                 unreadable.push(e.path());
             }
-        } else if kind.is_file() && may_hold_references(&name) {
+        } else if kind.is_file() && accept(&name) {
             let meta = e.metadata().ok();
             out.push(FileEntry {
                 path: e.path(),
@@ -311,12 +354,12 @@ fn may_hold_references(name: &str) -> bool {
         && !ALWAYS_BINARY.contains(&name)
 }
 
-fn read_content(path: &Path) -> Content {
+/// 一覧を作ったあとに消えたファイルでは None。
+fn read_content(path: &Path) -> Option<Content> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let failed = |e: std::io::Error| match e.kind() {
-        // 一覧を作ったあとに消えた
-        ErrorKind::NotFound => Content::Other,
-        _ => Content::Unreadable,
+        ErrorKind::NotFound => None,
+        _ => Some(Content::Unreadable),
     };
     let mut file = match std::fs::File::open(path) {
         Ok(file) => file,
@@ -329,10 +372,10 @@ fn read_content(path: &Path) -> Content {
         }
         if bytes != b"%YAML" {
             let known = SERIALIZED.contains(&extension(&name).as_str());
-            return match known && !bytes.is_empty() {
+            return Some(match known && !bytes.is_empty() {
                 true => Content::Binary,
                 false => Content::Other,
-            };
+            });
         }
     }
     if let Err(e) = file.read_to_end(&mut bytes) {
@@ -352,12 +395,13 @@ fn read_content(path: &Path) -> Content {
             names.insert(class_of(&String::from_utf8_lossy(n.as_bytes())));
         }
     }
+    names.remove("");
     events.remove("");
-    Content::Text {
+    Some(Content::Text {
         scripts: scripts.into_iter().collect(),
         names: names.into_iter().collect(),
         events: events.into_iter().collect(),
-    }
+    })
 }
 
 /// `m_EditorClassIdentifier` のクラスを `Game.Outer+Inner` の形にする。
@@ -400,7 +444,7 @@ fn scalar(raw: &str) -> String {
 
 /// `files` のうち、アセットが参照しているスクリプト。
 pub fn used_scripts(ctx: &Context, files: &[String]) -> Used {
-    let scan = indexed(ctx);
+    let scan = indexed(ctx, folders_using(files));
     let (mut guids, mut names) = (HashSet::<Guid>::new(), HashSet::new());
     for (_, i) in &scan.assets {
         if let Content::Text {
@@ -431,6 +475,12 @@ pub fn used_scripts(ctx: &Context, files: &[String]) -> Used {
 /// 調べられなかったものを知らせる。
 pub fn missed_headers(res: &mut Response, missed: &Missed) {
     let mut tell = |kind: &str, code: &str, paths: &[String], note: &str| {
+        let mut seen = HashSet::new();
+        let paths: Vec<&str> = paths
+            .iter()
+            .map(String::as_str)
+            .filter(|p| seen.insert(*p))
+            .collect();
         if !paths.is_empty() {
             let shown = paths[..paths.len().min(3)].join(", ");
             res.header(header(
@@ -460,7 +510,7 @@ pub fn missed_headers(res: &mut Response, missed: &Missed) {
 
 /// `target` を使うアセットの行。1 つのアセットを 1 行にする。
 pub fn find(ctx: &Context, target: &AssetTarget) -> Found {
-    let mut scan = indexed(ctx);
+    let mut scan = indexed(ctx, SEARCHED);
     let mut wanted = Wanted::default();
     for t in &target.types {
         wanted.names.insert(&t.name);
@@ -1027,7 +1077,11 @@ mod tests {
             ),
             (
                 "Assets/B.asset",
-                &(HEAD.to_string() + &block(3, "Game:Game:Outer/Inner") + &block(4, "Game::Plain")),
+                &(HEAD.to_string()
+                    + &block(3, "Game:Game:Outer/Inner")
+                    + &block(4, "Game::Plain")
+                    // クラスの名前が空のもの
+                    + &block(5, "'::'")),
             ),
         ]);
         assert_eq!(rows(&ctx, None), ["[ASSET] Assets/A.asset | name=N2"]);
@@ -1101,7 +1155,7 @@ mod tests {
                     fs::set_permissions(&self.0, fs::Permissions::from_mode(0o644)).unwrap();
                 }
             }
-            fs::set_permissions(path, fs::Permissions::from_mode(0)).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
             Locked(path.to_path_buf())
         }
     }
@@ -1154,6 +1208,30 @@ mod tests {
         assert_eq!(used_scripts(&ctx, &files).without_guid, ["Assets/Enemy.cs"]);
     }
 
+    /// 一覧を作ったあとに消えたファイル。覚えると、同じ日時と大きさで戻ったときに読まない。
+    #[test]
+    fn a_file_that_is_gone_has_no_content() {
+        let (d, _ctx) = project(&[]);
+        assert!(read_content(&d.path().join("Assets/Gone.prefab")).is_none());
+    }
+
+    #[test]
+    fn a_path_that_was_missed_twice_is_counted_once() {
+        let mut res = Response::with_limit(10);
+        let missed = Missed {
+            binary: Vec::new(),
+            unreadable: ["Assets/B", "Assets/A", "Assets/B"]
+                .map(str::to_string)
+                .into(),
+        };
+        missed_headers(&mut res, &missed);
+        let out = res.render();
+        assert!(
+            out.contains("count=2 paths=\"Assets/B, Assets/A\""),
+            "{out}"
+        );
+    }
+
     /// 並べて呼ばれても、覚えたものを使う。
     #[test]
     fn calls_at_the_same_time_share_the_index() {
@@ -1164,13 +1242,13 @@ mod tests {
             .map(|n| (n.as_str(), prefab.as_str()))
             .collect();
         let (_d, ctx) = project(&files);
-        let first = indexed(&ctx).assets;
+        let first = indexed(&ctx, SEARCHED).assets;
         let start = std::sync::Barrier::new(4);
         std::thread::scope(|s| {
             for _ in 0..4 {
                 s.spawn(|| {
                     start.wait();
-                    for ((_, a), (_, b)) in first.iter().zip(indexed(&ctx).assets) {
+                    for ((_, a), (_, b)) in first.iter().zip(indexed(&ctx, SEARCHED).assets) {
                         assert!(Arc::ptr_eq(a, &b));
                     }
                 });

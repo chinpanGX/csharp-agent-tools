@@ -39,7 +39,7 @@ internal static class UnusedScriptFinder
         public string Path => path;
         public int Line => line;
         public IReadOnlyList<string> Files => files;
-        public object Key { get; } = ReferenceFinder.Key(type);
+        public (string?, string?) Key { get; } = KeyOf(type);
         public volatile bool Used;
         public ConcurrentBag<(string Reason, string Path, int Line)> Hints { get; } = [];
 
@@ -96,6 +96,13 @@ internal static class UnusedScriptFinder
         return new UnusedScriptsResult(scripts.Count + inAssets, inAssets, scripts.Count - unused.Count, unused, notInProject);
     }
 
+    /// <summary>
+    /// 同じクラスかを比べるためのキー。ほかのプロジェクトをコンパイル済みの DLL で参照するプロジェクトもあるので、
+    /// ソースの型と DLL の型を、<see cref="ReferenceFinder.Key"/> のようには区別しない。
+    /// </summary>
+    static (string? Assembly, string? Id) KeyOf(ISymbol symbol) =>
+        (symbol.ContainingAssembly?.Name, symbol.OriginalDefinition.GetDocumentationCommentId());
+
     static async Task<List<Script>> ScriptsAsync(
         string root, Solution solution, List<(string Path, Document Document)> documents, CancellationToken ct)
     {
@@ -114,7 +121,7 @@ internal static class UnusedScriptFinder
             }
         });
         var scripts = new List<Script>();
-        foreach (var group in declared.GroupBy(d => ReferenceFinder.Key(d.Type)))
+        foreach (var group in declared.GroupBy(d => KeyOf(d.Type)))
         {
             var (type, path, line) = group
                 .OrderBy(d => !UnityScripts.HasNameOf(d.Path, d.Type))
@@ -156,9 +163,9 @@ internal static class UnusedScriptFinder
     static UnusedScript ToResult(Script s)
     {
         var name = s.Type.ToDisplayString();
-        // 属性を手がかりにクラスや static のメソッドを探して使う仕組みがある。Preserve は、リフレクションで使うという印
+        // 属性を手がかりにクラスや static のメンバーを探して使う仕組みがある。Preserve は、リフレクションで使うという印
         var attribute = s.Type.GetAttributes().Where(a => IsUnfamiliar(a) || IsPreserve(a))
-            .Concat(s.Type.GetMembers().SelectMany(m => m.GetAttributes().Where(a => IsPreserve(a) || (m is IMethodSymbol { IsStatic: true } && IsUnfamiliar(a)))))
+            .Concat(s.Type.GetMembers().SelectMany(m => m.GetAttributes().Where(a => IsPreserve(a) || (m.IsStatic && IsUnfamiliar(a)))))
             .FirstOrDefault()?.AttributeClass;
         if (attribute is not null)
         {
@@ -242,7 +249,7 @@ internal static class UnusedScriptFinder
                 var info = (await f.Document.GetSemanticModelAsync(token))!.GetSymbolInfo(name, token);
                 // 引数の型が合わないときなどは Symbol がなく、候補だけがある
                 var symbols = info.Symbol is { } symbol ? [symbol] : info.CandidateSymbols;
-                var keys = symbols.Select(s => ReferenceFinder.Key(s is IMethodSymbol { MethodKind: MethodKind.Constructor } ? s.ContainingType : s)).ToHashSet();
+                var keys = symbols.Select(s => KeyOf(s is IMethodSymbol { MethodKind: MethodKind.Constructor } ? s.ContainingType : s)).ToHashSet();
                 foreach (var s in named)
                 {
                     if (keys.Contains(s.Key))

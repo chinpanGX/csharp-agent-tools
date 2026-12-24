@@ -362,6 +362,7 @@ defined_at | assembly System.Linq
 
 - 調べるのは、`MonoBehaviour` と `ScriptableObject` の派生クラスだけです。普通のクラスと、`EditorWindow` などのエディター拡張は調べません
 - `path` は、調べるクラスの範囲です。使っている場所は、いつもプロジェクト全体から探します
+- `path` が `Packages/` の下のときは、`Library/PackageCache/` のコードとアセットからも探します。パッケージは、ほかのパッケージのスクリプトを使えるためです
 - `[UNUSED]` は、使っている場所が見つからなかったクラスです
 - `[CHECK]` は、名前か属性で使われているかもしれないクラスです。行の最後の場所を確かめてください
 
@@ -372,7 +373,7 @@ defined_at | assembly System.Linq
 | `the name could not be resolved` | クラスの名前があります。参照が足りないなどの理由で、何を指すか決められません |
 | `the name is in a file outside the loaded projects` | csproj にない .cs の中に、クラスの名前があります。csproj が古いときなどです |
 | `assets were not checked, its .meta file cannot be read` | `.meta` がないので、アセットの中を探せません |
-| `code may find it by its attribute` | クラスか static のメソッドに、`System`、`UnityEngine`、`UnityEditor` 以外の名前空間の属性が付いています。または、`Preserve` が付いています。属性でクラスを探す仕組みがあるためです |
+| `code may find it by its attribute` | クラスか static のメンバーに、`System`、`UnityEngine`、`UnityEditor` 以外の名前空間の属性が付いています。または、`Preserve` が付いています。属性でクラスを探す仕組みがあるためです |
 
 次のものは、使われているとみなします。
 
@@ -386,6 +387,7 @@ defined_at | assembly System.Linq
 - アセットの中のデータに、クラスの名前だけで書いた参照（ビジュアルスクリプティングなど）
 - ほかのアセンブリのソースジェネレーターが作ったコードからの参照
 - ほかのプロジェクトからの参照（パッケージを公開しているとき）
+- プロジェクトのフォルダの外にあるパッケージの、アセットからの参照（`manifest.json` の `file:` で足したもの）
 - `[UNUSED]` のクラスだけが使っているクラスは、答えに出ません。`[UNUSED]` のクラスを消したあとに、もう一度呼んでください
 
 近似はしません。ワーカーがない、読み込み中、30 秒以内に答えないなどのときは、理由を付けてエラーにします。
@@ -406,7 +408,7 @@ defined_at | assembly System.Linq
 | `[NOTE:PREPROCESSOR]` | 無効な `#if` 分岐があります。その中のシンボルは一覧に出ません |
 | `[NOTE:ASSET_MATCHES]` | `find_references` で、シンボルを使うアセットがあります。`count` はアセットの数です。`limit` で切れた行も数えます |
 | `[NOTE:ASSETS_NOT_READ]` | テキスト形式でないアセットを読んでいません。`count` は数、`paths` は 3 つまでです。そのアセットが使うスクリプトは分かりません |
-| `[WARN:ASSETS_UNREADABLE]` | 読めなかったものがあります。開けないアセット、`.cs.meta` がないスクリプト、リンクのフォルダです。`count` は数、`paths` は 3 つまでです。そこで使うスクリプトは分かりません |
+| `[WARN:ASSETS_UNREADABLE]` | 読めなかったものがあります。開けないアセット、`.cs.meta` がないスクリプト、リンクのフォルダとファイルです。`count` は数、`paths` は 3 つまでです。そこで使うスクリプトは分かりません |
 | `[NOTE:SCRIPTS]` | `find_unused_scripts` の件数です。`checked` は調べたクラス、`in_assets` はアセットが使うクラスの数です。`in_code` は、コードだけが使うクラスの数です |
 | `[NOTE:INACTIVE_MATCHES]` | `find_references` で、無効な `#if` の中に、名前が同じ行があります。`count` は行の数、`files` はファイルの数です。`limit` で切れた行も数えます |
 | `[NOTE:INACTIVE_NOT_SEARCHED]` | `find_references` で、無効な `#if` の中を探していません。インデクサと演算子には、探す名前がないためです。ワーカーが本体より古いときも付きます |

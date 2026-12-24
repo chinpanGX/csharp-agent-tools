@@ -132,15 +132,34 @@ public class UnusedScriptTests : IDisposable
         Script("Kept", attributes: "[UnityEngine.Scripting.Preserve]");
         Script("KeptMember", "[UnityEngine.Scripting.Preserve] void Awake() {}");
         Script("Console", "[Command] static void God() {}");
-        Script("Button", "[Command] void God() {}"); // インスタンスのメソッドは、スクリプトが使われてから呼ばれる
+        Script("ConsoleField", "[Command] static bool fly;");
+        Script("ConsoleProperty", "[Command] static int God { get; set; }");
+        Script("Button", "[Command] void God() {} [Command] int _speed;"); // インスタンスのメンバーは、スクリプトが使われてから使われる
         Assert.Equal(
             """
             Assets/Button.cs:3 Button
             Assets/Console.cs:3 Console (attribute: Command)
+            Assets/ConsoleField.cs:3 ConsoleField (attribute: Command)
+            Assets/ConsoleProperty.cs:3 ConsoleProperty (attribute: Command)
             Assets/Kept.cs:3 Kept (attribute: UnityEngine.Scripting.PreserveAttribute)
             Assets/KeptMember.cs:3 KeptMember (attribute: UnityEngine.Scripting.PreserveAttribute)
             """.ReplaceLineEndings("\n"),
             Show(await Find()));
+    }
+
+    /// <summary>ほかのプロジェクトを、ProjectReference ではなくコンパイル済みの DLL で参照するプロジェクト。</summary>
+    [Fact]
+    public async Task AReferenceThroughTheCompiledDllIsAUse()
+    {
+        Script("Used");
+        Script("Copied");
+        var source = "public class Used : UnityEngine.MonoBehaviour {} public class Copied : UnityEngine.MonoBehaviour {}";
+        _p.Write("Assets/User.cs", "class User { Used u; }");
+        _p.Csproj("User", ["Assets/User.cs"], extraHintPaths: [FakeUnityProject.BuildDll("Core", source, FakeUnityProject.EngineDll)]);
+        // 名前が同じ、別のアセンブリのクラス
+        _p.Write("Assets/Stranger.cs", "class Stranger { Copied c; }");
+        _p.Csproj("Stranger", ["Assets/Stranger.cs"], extraHintPaths: [FakeUnityProject.BuildDll("Copy", source, FakeUnityProject.EngineDll)]);
+        Assert.Equal("Assets/Copied.cs:3 Copied", Show(await Find()));
     }
 
     /// <summary>csproj が古いときと、Unity が csproj を作らないアセンブリのファイル。</summary>
