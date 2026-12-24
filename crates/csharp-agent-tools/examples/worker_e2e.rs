@@ -9,6 +9,7 @@
 //! .NET: `tests/fixtures/DotnetProbeProject` を一時フォルダに複製して `dotnet restore` し、同じように呼ぶ
 //! (design-time build、生成ファイルの参照の除外、最初のターゲットの注意、読み込んだあとに足したファイル)。
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
@@ -199,6 +200,7 @@ fn run() -> Result<(String, PathBuf), String> {
         snapshot.push_str(&format!("### {tool} {args}\n{}\n", describe(&reply)));
         first.get_or_insert(reply);
     }
+    check_unity_assets(&mut session, root)?;
     check_unity_diagnostics(&mut session, root)?;
     check_unity_inactive(&mut session, root)?;
     let log = session.stop();
@@ -274,6 +276,73 @@ fn check_unity_diagnostics(session: &mut Session, root: &Path) -> Result<(), Str
         text.contains("[NOTE:TRUNCATED shown=1 total=2]") && text.matches("[ERROR]").count() == 1,
         "the limit was not applied",
     )
+}
+
+/// アセットだけが使うスクリプト。プレハブは、どのシーンにも置いていない。
+fn check_unity_assets(session: &mut Session, root: &Path) -> Result<(), String> {
+    let guid = "0123456789abcdef0123456789abcdef";
+    let write =
+        |path: &str, text: String| std::fs::write(root.join(path), text).map_err(|e| e.to_string());
+    write(
+        "Assets/Player.cs.meta",
+        format!("fileFormatVersion: 2\nguid: {guid}\n"),
+    )?;
+    write(
+        "Assets/Player.prefab",
+        format!(
+            "%YAML 1.1\n--- !u!1 &1\nGameObject:\n  m_Name: Hero\n--- !u!114 &2\nMonoBehaviour:\n  m_GameObject: {{fileID: 1}}\n  m_Script: {{fileID: 11500000, guid: {guid}, type: 3}}\n"
+        ),
+    )?;
+    write(
+        "Assets/Run.anim",
+        "%YAML 1.1\n--- !u!74 &1\nAnimationClip:\n  m_Events:\n  - functionName: Update\n"
+            .to_string(),
+    )?;
+    let before = tree(root)?;
+    for (tool, args, expected) in [
+        (
+            "find_references",
+            json!({"path":"Assets/Player.cs","anchor":"Player"}),
+            "\n[ASSET] Assets/Player.prefab | GameObject=Hero\n",
+        ),
+        (
+            "find_references",
+            json!({"path":"Assets/Player.cs","anchor":"Update"}),
+            "\n[ASSET] Assets/Run.anim | - | AnimationEvent=Update | matched by name\n",
+        ),
+        (
+            "find_unused_scripts",
+            json!({}),
+            // MonoBehaviour と ScriptableObject は、この fixture ではソースにあるので数に入る
+            "[NOTE:SCRIPTS checked=4 in_assets=1 in_code=2 unused=1 check=0]\n[UNUSED] Assets/Settings.cs:9 | T:Config#",
+        ),
+    ] {
+        let text = text_of(&session.call(tool, args)?)?;
+        if !text.contains(expected) {
+            return Err(format!(
+                "{tool} did not use the assets\n--- output ---\n{text}"
+            ));
+        }
+    }
+    if tree(root)? != before {
+        return Err("the tools changed the project".to_string());
+    }
+    Ok(())
+}
+
+/// フォルダの下のすべてのファイルと、その中身。
+fn tree(dir: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>, String> {
+    let mut files = BTreeMap::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.is_dir() {
+            files.extend(tree(&path)?);
+        } else {
+            let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+            files.insert(path, bytes);
+        }
+    }
+    Ok(files)
 }
 
 /// 無効な `#if` の中の行。表示する行は、ワーカーが返した位置からディスクの中身を読む。
