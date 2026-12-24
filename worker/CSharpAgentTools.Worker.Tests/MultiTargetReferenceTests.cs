@@ -79,6 +79,30 @@ public class MultiTargetReferenceTests(DotnetWorkspaceTests.Restored restored) :
             [At("call", "App/Program.cs", "Hello"), At("def", "Lib/Greeter.cs", "Hello", 1)],
             net10);
         AssertResults([At("def", "Lib/Greeter.cs", "Hello", 2)], net8);
+        // どちらの分岐も、いずれかのターゲットでは有効
+        Assert.Empty(net10.Inactive!);
+        Assert.Empty(net8.Inactive!);
+    }
+
+    [Fact]
+    public async Task InactiveLinesAreFoundInProjectsThatUseOnlyOneOfTheTargets()
+    {
+        using var p = DotnetProbe.Create();
+        // App は Lib の net10.0 だけを参照する
+        const string Mobile = "#if MOBILE\nclass Mobile { void M(Lib.Base b, Lib.Greeter g) { b.Run(); g.Hello(); } }\n#endif\n";
+        p.Write("App/Mobile.cs", Mobile);
+        p.Write("App/.tools/Tool.cs", Mobile);
+        p.Write("App/App.csproj", File.ReadAllText(p.Full("App/App.csproj")).Replace(
+            "</Project>", """<ItemGroup><Compile Include=".tools/Tool.cs" /></ItemGroup></Project>""", StringComparison.Ordinal));
+        var host = Load(p.Root, DotnetProbe.Slnx);
+        InactiveLine[] expected = [new("App/.tools/Tool.cs", 2), new("App/Mobile.cs", 2)];
+
+        Assert.Equal(expected, (await Find(host, "Lib/Base.cs", "Run")).Inactive);
+        // 使う側の App から探すと、起点は net10.0 のシンボルだけになる
+        Assert.Equal(expected, (await Find(host, "App/Derived.cs", "Base")).Inactive);
+        // net10.0 にだけある宣言と、net8.0 にだけある宣言
+        Assert.Equal(expected, (await Find(host, "Lib/Greeter.cs", "Hello", 1)).Inactive);
+        Assert.Equal(expected, (await Find(host, "Lib/Greeter.cs", "Hello", 2)).Inactive);
     }
 
     [Fact]

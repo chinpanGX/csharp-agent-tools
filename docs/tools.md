@@ -225,13 +225,22 @@ OK | hash=f28c90 | file_hash=77a1bc04 | lines=L45-L71
 
 ```text
 [NOTE:UNITY_IMPLICIT_REF symbol=PlayerController.speed reason="serialized field; its value may come from scenes, prefabs or assets"]
+[NOTE:INACTIVE_MATCHES count=1 files=1 note="[INACTIVE] lines are in #if branches that are not compiled here; matched by name only, so some may be other symbols"]
 [DEF] Assets/Scripts/Player/PlayerController.cs:14 | F:Game.PlayerController.speed#2b7e10 | [SerializeField] private float speed;
 [WRITE] Assets/Scripts/Player/PlayerController.cs:30 | M:Game.PlayerController.Init(Config)#91aa02 | speed = config.DefaultSpeed;
 [READ] Assets/Scripts/Player/PlayerController.cs:52 | M:Game.PlayerController.Move(Vector2,float)#a3f91c | var v = dir * speed;
+[INACTIVE] Assets/Scripts/Player/PlayerController.cs:61 | T:Game.PlayerController#5d20ce | void Boost() => speed *= 2f;
 ```
 
 - 種類は `DEF`（宣言）/ `READ` / `WRITE` / `CALL` / `IMPL`（実装など）/ `REF` です。`REF` は、型への参照、メソッドグループなどです。2 列目は、その行を含むメンバーのアンカーです
 - 実装しているインターフェースのメンバーや、オーバーライド元・先への参照も含めます。同じインターフェースの別の実装への呼び出しは含めません
+- 無効な `#if` の中にある、名前が同じ行を、参照のあとに `[INACTIVE]` として返します。件数とファイルの数は `[NOTE:INACTIVE_MATCHES]` に入ります
+  - 無効な `#if` の中は型を調べられません。名前だけで比べるので、別のシンボルの行も混ざります。`kind` を指定しても、この行の種類は分けられません
+  - 探す範囲は、シンボルを使えるプロジェクトです。private のメンバーでは、定義したプロジェクトだけです。ローカル変数と引数では、宣言か参照があるファイルだけです
+  - 実装しているインターフェースのメンバーと、オーバーライド元も、探す範囲に入れます。`kind` が `implementations` のときは、指定したシンボルだけの範囲で探します
+  - ルートの外のファイルと、.NET の `obj/` の下のファイルの行は返しません。件数も知らせません
+  - .NET の複数ターゲットでは、どのターゲットでも無効な行だけを返します
+  - 名前を書かない参照は見つかりません。例: `new()`、`using` の別名
 - Unity がリフレクションで呼ぶメソッド（`Update` など）や、Unity がシリアライズするフィールドには `[NOTE:UNITY_IMPLICIT_REF]` が付きます。シーンやプレハブからの参照はコードに現れないためです
 - 参照 DLL が欠けているなど、読み込みが不完全なときは `[WARN:DEGRADED unresolved_refs=N]` が付きます
 - 次のときは、`[STATUS:LOADING_FALLBACK layer=1 reason=...]` を付けます。そして、識別子が単語として現れる行を返します（`search_pattern` と同じ形式）。`reason` に理由が入ります
@@ -315,6 +324,8 @@ defined_at | assembly System.Linq
 | `[NOTE:ROOT]` | 起動したフォルダの下にある Unity プロジェクトを、ルートに選びました(`root`)。最初に成功した応答に、1 回だけ付きます |
 | `[NOTE:COMMIT]` | `rev` で指定したコミット(`sha`)の内容で答えました |
 | `[NOTE:PREPROCESSOR]` | 無効な `#if` 分岐があります。その中のシンボルは一覧に出ません |
+| `[NOTE:INACTIVE_MATCHES]` | `find_references` で、無効な `#if` の中に、名前が同じ行があります。`count` は行の数、`files` はファイルの数です。`limit` で切れた行も数えます |
+| `[NOTE:INACTIVE_NOT_SEARCHED]` | `find_references` で、無効な `#if` の中を探していません。インデクサと演算子には、探す名前がないためです。ワーカーが本体より古いときも付きます |
 | `[NOTE:NO_MATCHES]` | 何も見つかりませんでした |
 | `[NOTE:NO_FILES_MATCHED]` | `path_glob` に一致するファイルがありませんでした |
 | `[NOTE:NO_ERRORS]` | `get_diagnostics` で、エラーが 0 件でした。`files` は、調べたファイルの数です |
@@ -339,4 +350,4 @@ defined_at | assembly System.Linq
 | `[WARN:OUTSIDE_ROOT]` | .NET: `find_references` で、ルートの外のファイルの参照(`count` 件)を出していません |
 | `[NOTE:GENERATED_EXCLUDED]` | .NET: `find_references` で、`obj/` の下の生成ファイルの参照(`count` 件)を出していません |
 
-.NET の `find_references` では、表示したファイルに無効な `#if` の分岐があると、`[NOTE:PREPROCESSOR inactive_branches=N files=M]` が付きます。読み込む構成は Debug だけなので、その分岐の中の参照は返りません。
+.NET の `find_references` では、表示したファイルに無効な `#if` の分岐があると、`[NOTE:PREPROCESSOR inactive_branches=N files=M]` が付きます。読み込む構成は Debug だけなので、その分岐の中の参照は返りません。名前が同じ行は、`[INACTIVE]` として返します。

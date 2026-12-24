@@ -8,7 +8,7 @@
 
 正確なシンボルを使うには、まず Unity で `.csproj` を作ります。作るには、次のメニューを実行します。**Preferences > External Tools > Regenerate project files** です。そのあと、MCP サーバーを起動し直してください（`.csproj` は起動時にだけ読みます）。
 
-無効な分岐は、定義のないシンボルの `#if` です。無効な分岐の中のコードは、一覧にも検索にも出ません。`[NOTE:PREPROCESSOR inactive_branches=N]` が付いているときは、無効な分岐があります。文字列で探したいときは `search_pattern` を使ってください（こちらは無効な分岐も探します）。
+無効な分岐は、定義のないシンボルの `#if` です。無効な分岐の中のコードは、一覧にも検索にも出ません。`[NOTE:PREPROCESSOR inactive_branches=N]` が付いているときは、無効な分岐があります。文字列で探したいときは `search_pattern` を使ってください（こちらは無効な分岐も探します）。`find_references` は、無効な分岐の中で名前が同じ行を `[INACTIVE]` として返します。
 
 ## 書き込める範囲
 
