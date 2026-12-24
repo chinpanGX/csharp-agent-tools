@@ -85,7 +85,7 @@ claude mcp add --scope project csharp-agent-tools -- csharp-agent-tools
 ## ワーカーを入れる（find_references を使うとき）
 
 `find_references` には、C#（Roslyn）のワーカー `csharp-agent-tools-worker` が答えます。ワーカーは `cargo install` では入りません。
-ワーカーがないと、`find_references` は識別子の一致による近似を返します。そのとき `[STATUS:LOADING_FALLBACK]` を付けます。`get_type_info` と `get_diagnostics` は、ワーカーがないとエラーになります。ほかのツールは、ワーカーなしで使えます。
+ワーカーがないと、`find_references` は識別子の一致による近似を返します。そのとき `[STATUS:LOADING_FALLBACK]` を付けます。`get_type_info`、`get_diagnostics`、`find_unused_scripts` は、ワーカーがないとエラーになります。ほかのツールは、ワーカーなしで使えます。
 
 ワーカーのビルドには .NET 10 SDK が要ります。実行には .NET 10 のランタイムが要ります。ランタイムは SDK に入っています（[ダウンロード](https://dotnet.microsoft.com/download)）。
 

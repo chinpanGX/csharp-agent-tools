@@ -27,6 +27,7 @@ public sealed record InactiveLine(string Path, int Line);
 /// <param name="OutsideRoot">ルートの外の文書にあったので外した位置の数。</param>
 /// <param name="GeneratedExcluded">.NET で、<c>obj/</c> の下の生成ファイルにあったので外した位置の数。</param>
 /// <param name="Inactive">無効な <c>#if</c> の中で、シンボルと同じ名前がある行。名前で探せないシンボル(インデクサ、演算子)では null。</param>
+/// <param name="Assets">Unity のアセットの中で探すもの。アセットから使えないシンボルと .NET では null。</param>
 /// <param name="Reloading">.NET で、読み直しの組み立て中なので前の中身で答えたなら true。そうでなければ null。</param>
 /// <param name="NotSearched">.NET で、検索していないので参照が漏れうるものの種類(generators、xaml、razor、cshtml)。なければ null。</param>
 public sealed record FindReferencesResult(
@@ -36,7 +37,8 @@ public sealed record FindReferencesResult(
     int GeneratedExcluded = 0,
     IReadOnlyList<string>? NotSearched = null,
     bool? Reloading = null,
-    IReadOnlyList<InactiveLine>? Inactive = null);
+    IReadOnlyList<InactiveLine>? Inactive = null,
+    AssetSearch? Assets = null);
 
 internal static class ReferenceFinder
 {
@@ -196,7 +198,8 @@ internal static class ReferenceFinder
             .ThenBy(r => r.Column)
             .ToList();
         var inactive = await InactiveFinder.FindAsync(root, solution, dotnet, searched, sorted.Select(r => r.Path), ct);
-        return new FindReferencesResult(Summarize(symbol), sorted, outsideRoot.Count, generated.Count, Inactive: inactive);
+        var assets = dotnet ? null : await UnityScripts.AssetSearchAsync(root, solution, symbol, searched, kind, ct);
+        return new FindReferencesResult(Summarize(symbol), sorted, outsideRoot.Count, generated.Count, Inactive: inactive, Assets: assets);
     }
 
     /// <summary>構文の層と同じく、.NET では obj/ の下の生成物(GlobalUsings.g.cs など)を返さない。Unity では返す。</summary>
@@ -366,7 +369,7 @@ internal static class ReferenceFinder
     /// 同じシンボルかを比べるためのキー。参照のそろい方がプロジェクトごとに違うと、Roslyn は同じメンバーを
     /// プロジェクトごとに別のシンボルとして表すので、シンボルそのものではなく ID で比べる。
     /// </summary>
-    static object Key(ISymbol symbol)
+    internal static object Key(ISymbol symbol)
     {
         // value.Method() の形で呼んだ拡張メソッドは、宣言とは別のシンボルになる
         var s = ((symbol as IMethodSymbol)?.ReducedFrom ?? symbol).OriginalDefinition;
@@ -501,7 +504,7 @@ internal static class ReferenceFinder
             || attributes.Contains("UnityEngine.SerializeReference");
     }
 
-    static bool DerivesFrom(INamedTypeSymbol? type, string fullName)
+    internal static bool DerivesFrom(INamedTypeSymbol? type, string fullName)
     {
         for (var t = type; t is not null; t = t.BaseType)
         {

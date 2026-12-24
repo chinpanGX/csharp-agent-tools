@@ -175,7 +175,7 @@ pub fn warm_up(ctx: &Context) -> usize {
 }
 
 /// `items` を CPU 数ぶんのスレッドで処理する。結果の順番は `items` と同じ。
-fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(crate) fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let threads = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(items.len().max(1));

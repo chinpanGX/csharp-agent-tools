@@ -2,7 +2,9 @@
 
 Unity と .NET のプロジェクトの C# コードを AI が速く・軽く検索できるようにする MCP サーバーです。
 第1層(構文解析)は Rust + tree-sitter、第2層(意味解析)は C# + Roslyn のワーカーです。
-解析対象は Unity プロジェクトと .NET のプロジェクト(SDK 形式の csproj、sln / slnx / slnf)の C# だけです。対象 OS は Windows と macOS です。
+解析対象は、Unity プロジェクトと .NET のプロジェクト(SDK 形式の csproj、sln / slnx / slnf)の C# です。
+Unity では、アセット(プレハブ、シーンなど)からのスクリプトの参照も対象です。アセットのほかの中身は解析しません。
+対象 OS は Windows と macOS です。
 .NET 対応の決めごとは `docs/dotnet-plan.md` にあります。
 
 ## 構成
